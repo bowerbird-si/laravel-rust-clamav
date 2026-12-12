@@ -346,6 +346,20 @@ async fn trailing_records_preserve_found_and_reject_trailing_junk_for_both_frami
             ClamdClient::new(ClientConfig::tcp(dup_mock.tcp_uri().unwrap()).framing(framing)).unwrap();
         let dup_err = dup_client.scan_bytes(b"payload").await.unwrap_err();
         assert!(matches!(dup_err, ClamAvError::Protocol { .. }));
+
+        // Complete FOUND followed by oversized trailing junk (> MAX_REPLY_BYTES) still returns FOUND.
+        let mut overflow_after_found = [b"stream: Eicar-Signature FOUND".as_slice(), term].concat();
+        overflow_after_found.extend(std::iter::repeat_n(b'X', 5000));
+        let overflow_mock = MockClamd::start_tcp(MockBehavior::RawReply(overflow_after_found))
+            .await
+            .unwrap();
+        let overflow_client =
+            ClamdClient::new(ClientConfig::tcp(overflow_mock.tcp_uri().unwrap()).framing(framing)).unwrap();
+        let overflow_res = overflow_client.scan_bytes(b"payload").await.unwrap();
+        assert!(
+            overflow_res.is_found(),
+            "FOUND followed by overflow must still return Found, got {overflow_res:?}"
+        );
     }
 }
 

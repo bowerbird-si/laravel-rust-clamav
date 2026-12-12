@@ -76,7 +76,7 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 - **`rule.input_sources`:** The `ClamAv` rule accepts only `UploadedFile` values (or a list of them); to scan a file on disk, call `ClamAvClient::scan_file`.
 - **`provider.publish_assets`:** Configuration and validation messages are configured via `CLAMAV_*` environment variables and `ClamAvConfig` instead of `vendor:publish` PHP config and language files.
 - **`provider.string_rule_registration`:** Attach the typed `ClamAv::new()` rule directly on `#[validate(...)]` fields rather than referencing a global `'clamav'` rule string.
-- **Stream size cap and wire framing defaults:** The Rust client enforces a client-side `CLAMAV_STREAM_MAX_LENGTH` cap (default 25 MiB, matching ClamAV's default `StreamMaxLength`) and defaults to ClamAV's recommended `z` (NUL-terminated) framing (`CLAMAV_FRAMING=n` selects newline framing).
+- **Stream size cap and wire framing defaults:** The Rust client enforces a client-side `CLAMAV_STREAM_MAX_LENGTH` cap (default 25 MiB; adjust to match your `clamd.conf` `StreamMaxLength`) and defaults to ClamAV's recommended `z` (NUL-terminated) framing (`CLAMAV_FRAMING=n` selects newline framing).
 
 ## Installation and configuration
 

@@ -162,7 +162,7 @@ pub struct ClamAvConfig {
     pub chunk_size: usize,
 
     /// Maximum upload size in bytes allowed for `INSTREAM` (`CLAMAV_STREAM_MAX_LENGTH`, default
-    /// 25 MiB matching ClamAV's default `StreamMaxLength`).
+    /// 25 MiB).
     #[env("CLAMAV_STREAM_MAX_LENGTH", default = DEFAULT_STREAM_MAX_LENGTH)]
     pub stream_max_length: u64,
 

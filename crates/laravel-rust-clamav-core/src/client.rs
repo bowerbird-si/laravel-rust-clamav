@@ -320,7 +320,21 @@ impl ClamdClient {
         }
         self.flush(&mut stream, io_deadline).await?;
 
-        let (reply, peer_reset) = self.read_reply_until_eof(&mut stream, io_deadline).await?;
+        let (reply, peer_reset) = match self
+            .read_reply_until_eof_with_partial(&mut stream, io_deadline)
+            .await
+        {
+            Ok(pair) => pair,
+            Err((err, partial)) => {
+                // If the daemon already delivered a complete `FOUND` record before timing out or
+                // exceeding `MAX_REPLY_BYTES`, preserve that detection so fail-open policies cannot
+                // turn an already-received virus detection into a pass.
+                if let Ok(found @ ScanResult::Found { .. }) = parse_scan_reply_stream(&partial, framing) {
+                    return Ok(found);
+                }
+                return Err(err);
+            }
+        };
         let result = parse_scan_reply_stream(&reply, framing)?;
         if peer_reset && result.is_ok() {
             return Err(ClamAvError::Protocol {
@@ -543,11 +557,24 @@ impl ClamdClient {
         stream: &mut DaemonStream,
         deadline: Instant,
     ) -> Result<(Vec<u8>, bool), ClamAvError> {
-        let (reply, peer_reset) = self.read_rest_until_eof(stream, deadline, 0).await?;
+        self.read_reply_until_eof_with_partial(stream, deadline)
+            .await
+            .map_err(|(err, _)| err)
+    }
+
+    async fn read_reply_until_eof_with_partial(
+        &self,
+        stream: &mut DaemonStream,
+        deadline: Instant,
+    ) -> Result<(Vec<u8>, bool), (ClamAvError, Vec<u8>)> {
+        let (reply, peer_reset) = self.read_rest_until_eof_with_partial(stream, deadline, 0).await?;
         if reply.is_empty() {
-            return Err(ClamAvError::Protocol {
-                message: "unexpected EOF before reply".to_owned(),
-            });
+            return Err((
+                ClamAvError::Protocol {
+                    message: "unexpected EOF before reply".to_owned(),
+                },
+                reply,
+            ));
         }
         Ok((reply, peer_reset))
     }
@@ -558,18 +585,34 @@ impl ClamdClient {
         deadline: Instant,
         already_read: usize,
     ) -> Result<(Vec<u8>, bool), ClamAvError> {
+        self.read_rest_until_eof_with_partial(stream, deadline, already_read)
+            .await
+            .map_err(|(err, _)| err)
+    }
+
+    async fn read_rest_until_eof_with_partial(
+        &self,
+        stream: &mut DaemonStream,
+        deadline: Instant,
+        already_read: usize,
+    ) -> Result<(Vec<u8>, bool), (ClamAvError, Vec<u8>)> {
         let mut reply = Vec::with_capacity(64);
         let mut chunk = [0u8; 256];
         let mut peer_reset = false;
 
         loop {
-            let read_res =
-                timeout_at(deadline, stream.read(&mut chunk))
-                    .await
-                    .map_err(|_| ClamAvError::Timeout {
-                        operation: "read",
-                        timeout: self.config.read_timeout,
-                    })?;
+            let read_res = match timeout_at(deadline, stream.read(&mut chunk)).await {
+                Ok(res) => res,
+                Err(_) => {
+                    return Err((
+                        ClamAvError::Timeout {
+                            operation: "read",
+                            timeout: self.config.read_timeout,
+                        },
+                        reply,
+                    ));
+                }
+            };
 
             let n = match read_res {
                 Ok(n) => n,
@@ -581,10 +624,13 @@ impl ClamdClient {
                     break;
                 }
                 Err(source) => {
-                    return Err(ClamAvError::Io {
-                        operation: "read",
-                        source,
-                    });
+                    return Err((
+                        ClamAvError::Io {
+                            operation: "read",
+                            source,
+                        },
+                        reply,
+                    ));
                 }
             };
 
@@ -593,9 +639,12 @@ impl ClamdClient {
             }
 
             if already_read.saturating_add(reply.len()).saturating_add(n) > MAX_REPLY_BYTES {
-                return Err(ClamAvError::Protocol {
-                    message: format!("daemon reply exceeded {MAX_REPLY_BYTES} bytes"),
-                });
+                return Err((
+                    ClamAvError::Protocol {
+                        message: format!("daemon reply exceeded {MAX_REPLY_BYTES} bytes"),
+                    },
+                    reply,
+                ));
             }
 
             reply.extend_from_slice(&chunk[..n]);

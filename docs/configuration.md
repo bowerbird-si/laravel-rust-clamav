@@ -16,7 +16,7 @@ Configure `laravel-rust-clamav` through `CLAMAV_*` environment variables or prog
 | `CLAMAV_SKIP_VALIDATION` | `skip_validation` | `false` | When truthy (`true`, `1`, `on`, `yes`), skips scanning and passes validation without connecting to `clamd`. |
 | `CLAMAV_FRAMING` | `framing` | `z` (`Framing::Null`) | Command/reply framing: `z`/`null` (NUL-terminated, ClamAV default) or `n`/`newline` (newline-terminated). |
 | `CLAMAV_CHUNK_SIZE` | `chunk_size` | `65536` (64 KiB) | Streaming chunk size in bytes (`1024..=1048576`). |
-| `CLAMAV_STREAM_MAX_LENGTH` | `stream_max_length` | `26214400` (25 MiB) | Maximum upload size in bytes streamed to `clamd`, matching ClamAV's default `StreamMaxLength`. |
+| `CLAMAV_STREAM_MAX_LENGTH` | `stream_max_length` | `26214400` (25 MiB) | Maximum upload size in bytes streamed to `clamd`. Adjust to match your `clamd.conf` `StreamMaxLength`. |
 | `CLAMAV_VALIDATION_MESSAGE` | `message` | `:attribute contains virus.` | Default validation rejection message template. |
 
 ## Socket selection and Unix-to-TCP fallback

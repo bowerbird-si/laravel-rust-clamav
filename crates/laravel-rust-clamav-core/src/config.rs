@@ -29,7 +29,7 @@ pub const MIN_CHUNK_SIZE: usize = 1024;
 /// Maximum permitted `INSTREAM` chunk size (1 MiB).
 pub const MAX_CHUNK_SIZE: usize = 1024 * 1024;
 
-/// Default maximum stream length (25 MiB), matching ClamAV's default `StreamMaxLength`.
+/// Default maximum stream length (25 MiB).
 pub const DEFAULT_STREAM_MAX_LENGTH: u64 = 25 * 1024 * 1024;
 
 /// Maximum permitted timeout duration (1 hour).
@@ -274,7 +274,7 @@ pub struct ClientConfig {
     pub chunk_size: usize,
     /// Maximum number of bytes allowed in a single `INSTREAM` transfer.
     ///
-    /// Defaults to 25 MiB (`26_214_400` bytes), matching ClamAV's default `StreamMaxLength`.
+    /// Defaults to 25 MiB (`26_214_400` bytes).
     pub stream_max_length: u64,
 }
 

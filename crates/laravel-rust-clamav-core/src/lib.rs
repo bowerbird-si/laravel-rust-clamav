@@ -18,8 +18,7 @@
 //! - Reply parsing reads at most [`MAX_REPLY_BYTES`] bytes and rejects truncated, oversized,
 //!   non-UTF-8, or unrecognized replies as [`ClamAvError::Protocol`].
 //! - File contents are never logged or included in error messages.
-//! - Stream size is bounded by [`ClientConfig::stream_max_length`] (default 25 MiB, matching
-//!   ClamAV's default `StreamMaxLength`).
+//! - Stream size is bounded by [`ClientConfig::stream_max_length`] (default 25 MiB).
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
