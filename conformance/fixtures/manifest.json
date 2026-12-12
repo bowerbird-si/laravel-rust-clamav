@@ -1,0 +1,24 @@
+{
+    "format_version": 1,
+    "generator": "conformance/php/generate.php",
+    "php": "8.5.12",
+    "extensions": {
+        "sockets": "8.5.12"
+    },
+    "packages": {
+        "clue/socket-raw": "v1.6.0",
+        "illuminate/config": "v13.46.0",
+        "illuminate/container": "v13.46.0",
+        "illuminate/support": "v13.46.0",
+        "illuminate/translation": "v13.46.0",
+        "illuminate/validation": "v13.46.0",
+        "sunspikes/clamav-validator": "v4.0.0",
+        "symfony/http-foundation": "v8.2.1",
+        "xenolope/quahog": "v3.0.0"
+    },
+    "files": {
+        "config-defaults.json": 9,
+        "validation-rules.json": 29
+    },
+    "total_cases": 38
+}

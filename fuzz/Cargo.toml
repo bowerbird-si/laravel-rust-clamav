@@ -1,0 +1,26 @@
+[package]
+name = "laravel-rust-clamav-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+laravel-rust-clamav-core = { path = "../crates/laravel-rust-clamav-core" }
+
+[[bin]]
+name = "parse_reply"
+path = "fuzz_targets/parse_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_endpoint"
+path = "fuzz_targets/parse_endpoint.rs"
+test = false
+doc = false
+bench = false

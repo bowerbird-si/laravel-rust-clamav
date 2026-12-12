@@ -15,7 +15,15 @@ image = "dunglas/frankenphp:1.13.1-php8.5-bookworm@sha256:0e36938ef0ec00d872c1cb
 php = "8.5"
 
 [environment.packages]
+"clue/socket-raw" = "v1.6.0"
+"illuminate/config" = "v13.46.0"
+"illuminate/container" = "v13.46.0"
+"illuminate/support" = "v13.46.0"
+"illuminate/translation" = "v13.46.0"
+"illuminate/validation" = "v13.46.0"
 "sunspikes/clamav-validator" = "v4.0.0"
+"symfony/http-foundation" = "v8.2.1"
+"xenolope/quahog" = "v3.0.0"
 
 [regenerate]
 setup = "install-php-extensions sockets @composer >/dev/null"
@@ -23,7 +31,7 @@ command = "conformance/generate.sh"
 outputs = ["conformance/fixtures"]
 
 [fixtures]
-count = 0
+count = 38
 source = "self"
 
 [parity]
@@ -37,32 +45,53 @@ verified = 2026-12-12
 [[ability]]
 id = "config.preferred_socket"
 upstream = "config('clamav.preferred_socket') / CLAMAV_PREFERRED_SOCKET (default 'unix_socket')"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-clamav-core/tests/conformance.rs::config_defaults_match_php_fixtures",
+  "conformance/fixtures/config-defaults.json#config-default-preferred-socket",
+]
 
 [[ability]]
 id = "config.unix_socket"
 upstream = "config('clamav.unix_socket') / CLAMAV_UNIX_SOCKET (default '/var/run/clamav/clamd.ctl')"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-clamav-core/tests/conformance.rs::config_defaults_match_php_fixtures",
+  "conformance/fixtures/config-defaults.json#config-default-unix-socket",
+]
 
 [[ability]]
 id = "config.tcp_socket"
 upstream = "config('clamav.tcp_socket') / CLAMAV_TCP_SOCKET (default 'tcp://127.0.0.1:3310')"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-clamav-core/tests/conformance.rs::config_defaults_match_php_fixtures",
+  "conformance/fixtures/config-defaults.json#config-default-tcp-socket",
+]
 
 [[ability]]
 id = "config.socket_connect_timeout"
 upstream = "config('clamav.socket_connect_timeout') / CLAMAV_SOCKET_CONNECT_TIMEOUT (default null)"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Defaults to a finite 5-second connect timeout instead of PHP's unbounded null so an unresponsive daemon cannot stall upload workers indefinitely; configurable via CLAMAV_SOCKET_CONNECT_TIMEOUT."
+tests = [
+  "crates/laravel-rust-clamav-core/tests/conformance.rs::config_defaults_match_php_fixtures",
+  "conformance/fixtures/config-defaults.json#config-default-socket-connect-timeout",
+]
 
 [[ability]]
 id = "config.socket_read_timeout"
 upstream = "config('clamav.socket_read_timeout') / CLAMAV_SOCKET_READ_TIMEOUT (default 30)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-clamav-core/tests/conformance.rs::config_defaults_match_php_fixtures",
+  "conformance/fixtures/config-defaults.json#config-default-socket-read-timeout",
+]
 
 [[ability]]
 id = "config.client_exceptions"
@@ -83,32 +112,58 @@ core = true
 [[ability]]
 id = "socket.unix_preferred"
 upstream = "ClamAv::getClamavSocket() selects unix_socket when preferred_socket is 'unix_socket' and path exists"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-clamav-core/tests/clamd_client.rs::scan_clean_and_eicar_over_unix_socket",
+  "crates/laravel-rust-clamav-core/tests/conformance.rs::core_protocol_and_scan_behaviour_matches_php_fixtures",
+  "conformance/fixtures/validation-rules.json#rule-clean-file-unix",
+]
 
 [[ability]]
 id = "socket.unix_to_tcp_fallback"
 upstream = "ClamAv::getClamavSocket() falls back to tcp_socket when preferred_socket is 'unix_socket' and socket path is missing"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-clamav-core/tests/clamd_client.rs::unix_socket_falls_back_to_tcp_when_socket_file_missing",
+  "crates/laravel-rust-clamav-core/tests/conformance.rs::core_protocol_and_scan_behaviour_matches_php_fixtures",
+  "conformance/fixtures/validation-rules.json#rule-unix-to-tcp-fallback",
+]
 
 [[ability]]
 id = "socket.tcp_direct"
 upstream = "ClamAv::getClamavSocket() connects directly to tcp_socket when preferred_socket is 'tcp_socket'"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-clamav-core/tests/clamd_client.rs::scan_clean_and_eicar_over_tcp_with_both_framings",
+  "crates/laravel-rust-clamav-core/tests/conformance.rs::core_protocol_and_scan_behaviour_matches_php_fixtures",
+  "conformance/fixtures/validation-rules.json#rule-clean-file-tcp",
+]
 
 [[ability]]
 id = "protocol.instream_scan"
 upstream = "ClamAv::createQuahogScannerClient() streams file bytes via INSTREAM with length-prefixed chunks"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-clamav-core/tests/clamd_client.rs::streams_multichunk_file_and_enforces_stream_max_length",
+  "crates/laravel-rust-clamav-core/tests/clamd_client.rs::handles_daemon_side_stream_max_length_error",
+  "conformance/fixtures/validation-rules.json#rule-clean-multichunk-file",
+]
 
 [[ability]]
 id = "protocol.ping_and_version"
 upstream = "clamd PING and VERSION commands via the underlying clamd client"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "crates/laravel-rust-clamav-core/tests/clamd_client.rs::ping_and_version_work_over_tcp_with_both_framings",
+  "crates/laravel-rust-clamav-core/tests/conformance.rs::core_protocol_and_scan_behaviour_matches_php_fixtures",
+  "conformance/fixtures/validation-rules.json#protocol-ping-pong",
+  "conformance/fixtures/validation-rules.json#protocol-version",
+]
 
 # ---------------------------------------------------------------------------
 # Validation rule behaviour (Rules\ClamAv)

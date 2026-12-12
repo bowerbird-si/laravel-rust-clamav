@@ -1,0 +1,456 @@
+{
+    "schema": 1,
+    "cases": [
+        {
+            "id": "rule-clean-file-tcp",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "clean"
+            },
+            "outcome": "pass",
+            "errors": []
+        },
+        {
+            "id": "rule-clean-file-unix",
+            "kind": "validate",
+            "preferred_socket": "unix_socket",
+            "unix_target": "scan",
+            "tcp_target": "unreachable",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "clean"
+            },
+            "outcome": "pass",
+            "errors": []
+        },
+        {
+            "id": "rule-unix-to-tcp-fallback",
+            "kind": "validate",
+            "preferred_socket": "unix_socket",
+            "unix_target": "missing",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "clean"
+            },
+            "outcome": "pass",
+            "errors": []
+        },
+        {
+            "id": "rule-clean-empty-file",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "empty"
+            },
+            "outcome": "pass",
+            "errors": []
+        },
+        {
+            "id": "rule-clean-multichunk-file",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "multichunk"
+            },
+            "outcome": "pass",
+            "errors": []
+        },
+        {
+            "id": "rule-infected-eicar-tcp",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "eicar"
+            },
+            "outcome": "fail",
+            "errors": [
+                "file contains virus."
+            ]
+        },
+        {
+            "id": "rule-infected-eicar-unix",
+            "kind": "validate",
+            "preferred_socket": "unix_socket",
+            "unix_target": "scan",
+            "tcp_target": "unreachable",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "eicar"
+            },
+            "outcome": "fail",
+            "errors": [
+                "file contains virus."
+            ]
+        },
+        {
+            "id": "rule-multi-file-all-clean",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "files",
+                "contents": [
+                    "clean",
+                    "multichunk"
+                ]
+            },
+            "outcome": "pass",
+            "errors": []
+        },
+        {
+            "id": "rule-multi-file-one-infected",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "files",
+                "contents": [
+                    "clean",
+                    "eicar",
+                    "clean"
+                ]
+            },
+            "outcome": "fail",
+            "errors": [
+                "file contains virus."
+            ]
+        },
+        {
+            "id": "rule-multi-file-empty-array",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "unreachable",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "files",
+                "contents": []
+            },
+            "outcome": "pass",
+            "errors": []
+        },
+        {
+            "id": "rule-skip-validation-bool-true",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "unreachable",
+            "client_exceptions": false,
+            "skip_validation": true,
+            "input": {
+                "type": "file",
+                "content": "eicar"
+            },
+            "outcome": "pass",
+            "errors": []
+        },
+        {
+            "id": "rule-skip-validation-string-1",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "unreachable",
+            "client_exceptions": false,
+            "skip_validation": "1",
+            "input": {
+                "type": "file",
+                "content": "eicar"
+            },
+            "outcome": "pass",
+            "errors": []
+        },
+        {
+            "id": "rule-skip-validation-string-true",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "unreachable",
+            "client_exceptions": false,
+            "skip_validation": "true",
+            "input": {
+                "type": "file",
+                "content": "eicar"
+            },
+            "outcome": "pass",
+            "errors": []
+        },
+        {
+            "id": "rule-skip-validation-string-0",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": "0",
+            "input": {
+                "type": "file",
+                "content": "eicar"
+            },
+            "outcome": "fail",
+            "errors": [
+                "file contains virus."
+            ]
+        },
+        {
+            "id": "rule-skip-validation-string-false",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": "false",
+            "input": {
+                "type": "file",
+                "content": "eicar"
+            },
+            "outcome": "fail",
+            "errors": [
+                "file contains virus."
+            ]
+        },
+        {
+            "id": "rule-daemon-error-fails-closed",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "error",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "clean"
+            },
+            "outcome": "fail",
+            "errors": [
+                "file contains virus."
+            ]
+        },
+        {
+            "id": "rule-daemon-error-throws-exception",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "error",
+            "client_exceptions": true,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "clean"
+            },
+            "outcome": "exception",
+            "exception_class": "Sunspikes\\ClamavValidator\\ClamavValidatorException",
+            "exception_prefix": "forScanResult",
+            "exception_message_normalized": "ClamAV scanner failed to scan file \"stream\" with error \"INSTREAM size limit exceeded.\""
+        },
+        {
+            "id": "rule-unreachable-tcp-fails-closed",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "unreachable",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "clean"
+            },
+            "outcome": "fail",
+            "errors": [
+                "file contains virus."
+            ]
+        },
+        {
+            "id": "rule-unreachable-tcp-throws-exception",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "unreachable",
+            "client_exceptions": true,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "clean"
+            },
+            "outcome": "exception",
+            "exception_class": "Sunspikes\\ClamavValidator\\ClamavValidatorException",
+            "exception_prefix": "forClientException",
+            "exception_message_normalized": "ClamAV scanner client failed with error \"Socket error: Connection refused (SOCKET_ECONNREFUSED)\""
+        },
+        {
+            "id": "rule-unix-non-socket-fails-closed",
+            "kind": "validate",
+            "preferred_socket": "unix_socket",
+            "unix_target": "dev_null",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "clean"
+            },
+            "outcome": "fail",
+            "errors": [
+                "file contains virus."
+            ]
+        },
+        {
+            "id": "rule-read-timeout-fails-closed",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "delay",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "clean"
+            },
+            "outcome": "fail",
+            "errors": [
+                "file contains virus."
+            ]
+        },
+        {
+            "id": "rule-read-timeout-throws-exception",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "delay",
+            "client_exceptions": true,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "clean"
+            },
+            "outcome": "exception",
+            "exception_class": "Sunspikes\\ClamavValidator\\ClamavValidatorException",
+            "exception_prefix": "forClientException",
+            "exception_message_normalized": "ClamAV scanner client failed with error \"Timeout waiting to read response\""
+        },
+        {
+            "id": "rule-malformed-reply-fails-closed",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "malformed",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "file",
+                "content": "clean"
+            },
+            "outcome": "fail",
+            "errors": [
+                "file contains virus."
+            ]
+        },
+        {
+            "id": "rule-non-readable-file-throws",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "missing_path"
+            },
+            "outcome": "exception",
+            "exception_class": "Sunspikes\\ClamavValidator\\ClamavValidatorException",
+            "exception_prefix": "forNonReadableFile",
+            "exception_message_normalized": "The file \"<MISSING_FILE>\" is not readable"
+        },
+        {
+            "id": "rule-uploaded-file-clean",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "uploaded_file",
+                "content": "clean"
+            },
+            "outcome": "pass",
+            "errors": []
+        },
+        {
+            "id": "rule-uploaded-file-infected",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "uploaded_file",
+                "content": "eicar"
+            },
+            "outcome": "fail",
+            "errors": [
+                "file contains virus."
+            ]
+        },
+        {
+            "id": "rule-files-array-input",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "php_files_array",
+                "content": "clean"
+            },
+            "outcome": "pass",
+            "errors": []
+        },
+        {
+            "id": "protocol-ping-pong",
+            "kind": "ping",
+            "pong": true
+        },
+        {
+            "id": "protocol-version",
+            "kind": "version",
+            "version": "ClamAV 1.4.0/27400/Mock"
+        }
+    ]
+}

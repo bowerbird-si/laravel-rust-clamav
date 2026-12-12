@@ -1,0 +1,52 @@
+{
+    "schema": 1,
+    "cases": [
+        {
+            "id": "config-default-preferred-socket",
+            "key": "preferred_socket",
+            "default": "unix_socket"
+        },
+        {
+            "id": "config-default-unix-socket",
+            "key": "unix_socket",
+            "default": "/var/run/clamav/clamd.ctl"
+        },
+        {
+            "id": "config-default-tcp-socket",
+            "key": "tcp_socket",
+            "default": "tcp://127.0.0.1:3310"
+        },
+        {
+            "id": "config-default-socket-connect-timeout",
+            "key": "socket_connect_timeout",
+            "default": null
+        },
+        {
+            "id": "config-default-socket-read-timeout",
+            "key": "socket_read_timeout",
+            "default": 30
+        },
+        {
+            "id": "config-default-client-exceptions",
+            "key": "client_exceptions",
+            "default": false
+        },
+        {
+            "id": "config-default-skip-validation",
+            "key": "skip_validation",
+            "default": false
+        },
+        {
+            "id": "translation-default-en-message",
+            "locale": "en",
+            "rule": "clamav",
+            "message": ":attribute contains virus."
+        },
+        {
+            "id": "provider-registered-rules",
+            "rules": [
+                "clamav"
+            ]
+        }
+    ]
+}

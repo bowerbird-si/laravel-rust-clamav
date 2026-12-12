@@ -1,0 +1,247 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "rule-clean-file-tcp",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "scan",
+      "input": { "type": "file", "content": "clean" }
+    },
+    {
+      "id": "rule-clean-file-unix",
+      "kind": "validate",
+      "preferred_socket": "unix_socket",
+      "unix_target": "scan",
+      "tcp_target": "unreachable",
+      "input": { "type": "file", "content": "clean" }
+    },
+    {
+      "id": "rule-unix-to-tcp-fallback",
+      "kind": "validate",
+      "preferred_socket": "unix_socket",
+      "unix_target": "missing",
+      "tcp_target": "scan",
+      "input": { "type": "file", "content": "clean" }
+    },
+    {
+      "id": "rule-clean-empty-file",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "scan",
+      "input": { "type": "file", "content": "empty" }
+    },
+    {
+      "id": "rule-clean-multichunk-file",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "scan",
+      "input": { "type": "file", "content": "multichunk" }
+    },
+    {
+      "id": "rule-infected-eicar-tcp",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "scan",
+      "input": { "type": "file", "content": "eicar" }
+    },
+    {
+      "id": "rule-infected-eicar-unix",
+      "kind": "validate",
+      "preferred_socket": "unix_socket",
+      "unix_target": "scan",
+      "tcp_target": "unreachable",
+      "input": { "type": "file", "content": "eicar" }
+    },
+    {
+      "id": "rule-multi-file-all-clean",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "scan",
+      "input": { "type": "files", "contents": ["clean", "multichunk"] }
+    },
+    {
+      "id": "rule-multi-file-one-infected",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "scan",
+      "input": { "type": "files", "contents": ["clean", "eicar", "clean"] }
+    },
+    {
+      "id": "rule-multi-file-empty-array",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "unreachable",
+      "input": { "type": "files", "contents": [] }
+    },
+    {
+      "id": "rule-skip-validation-bool-true",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "unreachable",
+      "skip_validation": true,
+      "input": { "type": "file", "content": "eicar" }
+    },
+    {
+      "id": "rule-skip-validation-string-1",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "unreachable",
+      "skip_validation": "1",
+      "input": { "type": "file", "content": "eicar" }
+    },
+    {
+      "id": "rule-skip-validation-string-true",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "unreachable",
+      "skip_validation": "true",
+      "input": { "type": "file", "content": "eicar" }
+    },
+    {
+      "id": "rule-skip-validation-string-0",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "scan",
+      "skip_validation": "0",
+      "input": { "type": "file", "content": "eicar" }
+    },
+    {
+      "id": "rule-skip-validation-string-false",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "scan",
+      "skip_validation": "false",
+      "input": { "type": "file", "content": "eicar" }
+    },
+    {
+      "id": "rule-daemon-error-fails-closed",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "error",
+      "client_exceptions": false,
+      "input": { "type": "file", "content": "clean" }
+    },
+    {
+      "id": "rule-daemon-error-throws-exception",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "error",
+      "client_exceptions": true,
+      "input": { "type": "file", "content": "clean" }
+    },
+    {
+      "id": "rule-unreachable-tcp-fails-closed",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "unreachable",
+      "client_exceptions": false,
+      "input": { "type": "file", "content": "clean" }
+    },
+    {
+      "id": "rule-unreachable-tcp-throws-exception",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "unreachable",
+      "client_exceptions": true,
+      "input": { "type": "file", "content": "clean" }
+    },
+    {
+      "id": "rule-unix-non-socket-fails-closed",
+      "kind": "validate",
+      "preferred_socket": "unix_socket",
+      "unix_target": "dev_null",
+      "tcp_target": "scan",
+      "client_exceptions": false,
+      "input": { "type": "file", "content": "clean" }
+    },
+    {
+      "id": "rule-read-timeout-fails-closed",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "delay",
+      "socket_read_timeout": 1,
+      "client_exceptions": false,
+      "input": { "type": "file", "content": "clean" }
+    },
+    {
+      "id": "rule-read-timeout-throws-exception",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "delay",
+      "socket_read_timeout": 1,
+      "client_exceptions": true,
+      "input": { "type": "file", "content": "clean" }
+    },
+    {
+      "id": "rule-malformed-reply-fails-closed",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "malformed",
+      "client_exceptions": false,
+      "input": { "type": "file", "content": "clean" }
+    },
+    {
+      "id": "rule-non-readable-file-throws",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "scan",
+      "client_exceptions": false,
+      "input": { "type": "missing_path" }
+    },
+    {
+      "id": "rule-uploaded-file-clean",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "scan",
+      "input": { "type": "uploaded_file", "content": "clean" }
+    },
+    {
+      "id": "rule-uploaded-file-infected",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "scan",
+      "input": { "type": "uploaded_file", "content": "eicar" }
+    },
+    {
+      "id": "rule-files-array-input",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "scan",
+      "input": { "type": "php_files_array", "content": "clean" }
+    },
+    {
+      "id": "protocol-ping-pong",
+      "kind": "ping",
+      "tcp_target": "scan"
+    },
+    {
+      "id": "protocol-version",
+      "kind": "version",
+      "tcp_target": "scan"
+    }
+  ]
+}

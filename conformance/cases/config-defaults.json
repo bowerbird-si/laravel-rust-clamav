@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "config-default-preferred-socket",
+      "kind": "config_key",
+      "key": "preferred_socket"
+    },
+    {
+      "id": "config-default-unix-socket",
+      "kind": "config_key",
+      "key": "unix_socket"
+    },
+    {
+      "id": "config-default-tcp-socket",
+      "kind": "config_key",
+      "key": "tcp_socket"
+    },
+    {
+      "id": "config-default-socket-connect-timeout",
+      "kind": "config_key",
+      "key": "socket_connect_timeout"
+    },
+    {
+      "id": "config-default-socket-read-timeout",
+      "kind": "config_key",
+      "key": "socket_read_timeout"
+    },
+    {
+      "id": "config-default-client-exceptions",
+      "kind": "config_key",
+      "key": "client_exceptions"
+    },
+    {
+      "id": "config-default-skip-validation",
+      "kind": "config_key",
+      "key": "skip_validation"
+    },
+    {
+      "id": "translation-default-en-message",
+      "kind": "translation",
+      "locale": "en",
+      "rule": "clamav"
+    },
+    {
+      "id": "provider-registered-rules",
+      "kind": "provider_rules"
+    }
+  ]
+}
