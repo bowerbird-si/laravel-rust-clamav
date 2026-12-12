@@ -1,0 +1,179 @@
+# The PHP parity contract for this port. Format: the kit's parity/README.md.
+# Validate with `scripts/kit parity validate`; the README's parity table is generated from it.
+schema = 1
+
+[upstream]
+package = "sunspikes/clamav-validator"
+version = "4.0.0"
+commit = "e2efa0cb76b04e4804a5dab69a7298f1b37a2696"
+license = "MIT"
+url = "https://github.com/sunspikes/clamav-validator"
+
+[environment]
+# The normative PHP environment, pinned by digest. Fixtures generated elsewhere are not committed.
+image = "dunglas/frankenphp:1.13.1-php8.5-bookworm@sha256:0e36938ef0ec00d872c1cbadecf3fdcea15e445b9d86e0f2fc8ab07ed17686de"
+php = "8.5"
+
+[environment.packages]
+"sunspikes/clamav-validator" = "v4.0.0"
+
+[regenerate]
+setup = "install-php-extensions sockets @composer >/dev/null"
+command = "conformance/generate.sh"
+outputs = ["conformance/fixtures"]
+
+[fixtures]
+count = 0
+source = "self"
+
+[parity]
+level = "partial"
+verified = 2026-12-12
+
+# ---------------------------------------------------------------------------
+# Configuration defaults (config/clamav.php)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "config.preferred_socket"
+upstream = "config('clamav.preferred_socket') / CLAMAV_PREFERRED_SOCKET (default 'unix_socket')"
+status = "planned"
+core = true
+
+[[ability]]
+id = "config.unix_socket"
+upstream = "config('clamav.unix_socket') / CLAMAV_UNIX_SOCKET (default '/var/run/clamav/clamd.ctl')"
+status = "planned"
+core = true
+
+[[ability]]
+id = "config.tcp_socket"
+upstream = "config('clamav.tcp_socket') / CLAMAV_TCP_SOCKET (default 'tcp://127.0.0.1:3310')"
+status = "planned"
+core = true
+
+[[ability]]
+id = "config.socket_connect_timeout"
+upstream = "config('clamav.socket_connect_timeout') / CLAMAV_SOCKET_CONNECT_TIMEOUT (default null)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "config.socket_read_timeout"
+upstream = "config('clamav.socket_read_timeout') / CLAMAV_SOCKET_READ_TIMEOUT (default 30)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "config.client_exceptions"
+upstream = "config('clamav.client_exceptions') / CLAMAV_CLIENT_EXCEPTIONS (default false)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "config.skip_validation"
+upstream = "config('clamav.skip_validation') / CLAMAV_SKIP_VALIDATION (default false)"
+status = "planned"
+core = true
+
+# ---------------------------------------------------------------------------
+# Socket selection and clamd protocol
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "socket.unix_preferred"
+upstream = "ClamAv::getClamavSocket() selects unix_socket when preferred_socket is 'unix_socket' and path exists"
+status = "planned"
+core = true
+
+[[ability]]
+id = "socket.unix_to_tcp_fallback"
+upstream = "ClamAv::getClamavSocket() falls back to tcp_socket when preferred_socket is 'unix_socket' and socket path is missing"
+status = "planned"
+core = true
+
+[[ability]]
+id = "socket.tcp_direct"
+upstream = "ClamAv::getClamavSocket() connects directly to tcp_socket when preferred_socket is 'tcp_socket'"
+status = "planned"
+core = true
+
+[[ability]]
+id = "protocol.instream_scan"
+upstream = "ClamAv::createQuahogScannerClient() streams file bytes via INSTREAM with length-prefixed chunks"
+status = "planned"
+core = true
+
+[[ability]]
+id = "protocol.ping_and_version"
+upstream = "clamd PING and VERSION commands via the underlying clamd client"
+status = "planned"
+core = false
+
+# ---------------------------------------------------------------------------
+# Validation rule behaviour (Rules\ClamAv)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "rule.clean_file"
+upstream = "ClamAv::validate() passes when clamd replies OK"
+status = "planned"
+core = true
+
+[[ability]]
+id = "rule.infected_file"
+upstream = "ClamAv::validate() fails when clamd replies FOUND"
+status = "planned"
+core = true
+
+[[ability]]
+id = "rule.multiple_files"
+upstream = "ClamAv::validate() scans arrays of files one by one and fails if any file is infected or errors"
+status = "planned"
+core = true
+
+[[ability]]
+id = "rule.skip_validation"
+upstream = "ClamAv::validate() skips connecting to clamd when skip_validation is truthy (bool or string)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "rule.scan_error_fail_closed"
+upstream = "ClamAv::validate() fails validation when clamd returns ERROR, is unreachable, times out, or replies unexpectedly and client_exceptions is false"
+status = "planned"
+core = true
+
+[[ability]]
+id = "rule.client_exceptions"
+upstream = "ClamAv::validate() throws ClamavValidatorException on client or scan errors when client_exceptions is true"
+status = "planned"
+core = true
+
+[[ability]]
+id = "rule.non_readable_file"
+upstream = "ClamAv::validate() throws ClamavValidatorException::forNonReadableFile when the file cannot be read"
+status = "planned"
+core = false
+
+[[ability]]
+id = "rule.input_sources"
+upstream = "ClamAv::getFilePath() extracts file path from UploadedFile, $_FILES array, or string path"
+status = "planned"
+core = true
+
+# ---------------------------------------------------------------------------
+# Service provider and translations
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "provider.register_and_boot"
+upstream = "ClamavValidatorServiceProvider registers clamav config, translations, and clamav validator rule"
+status = "planned"
+core = true
+
+[[ability]]
+id = "translation.default_message"
+upstream = "clamav-validator::validation.clamav default message ':attribute contains virus.'"
+status = "planned"
+core = true

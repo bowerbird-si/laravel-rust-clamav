@@ -1,0 +1,13 @@
+{
+    "name": "bowerbird-si/laravel-rust-clamav-conformance",
+    "description": "The PHP oracle for laravel-rust-clamav's conformance fixtures.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.4",
+        "sunspikes/clamav-validator": "v4.0.0"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
