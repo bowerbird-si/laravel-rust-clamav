@@ -13,13 +13,13 @@ Install `laravel-rust-clamav`, register `ClamAvServiceProvider`, and validate yo
 Add the crate to your `Cargo.toml`:
 
 ```shellscript
-cargo add --git https://github.com/bowerbird-si/laravel-rust-clamav laravel-rust-clamav
+cargo add laravel-rust-clamav@0.1
 ```
 
 If you only need the framework-free `clamd` client without Laravel for Rust, add `laravel-rust-clamav-core` instead:
 
 ```shellscript
-cargo add --git https://github.com/bowerbird-si/laravel-rust-clamav laravel-rust-clamav-core
+cargo add laravel-rust-clamav-core@0.1
 ```
 
 ## Register the service provider

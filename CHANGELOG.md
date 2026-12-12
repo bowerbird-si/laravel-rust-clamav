@@ -6,6 +6,12 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-12
+
+Requires `laravel-rust` 0.3.
+
 ### Added
 
-- The package scaffold.
+- Framework-free `laravel-rust-clamav-core` crate implementing the `clamd` wire protocol (`INSTREAM`, `PING`, and `VERSION`) over Unix domain sockets and TCP sockets with `z` (NUL-terminated) and `n` (newline-terminated) framing, bounded chunked streaming, `StreamMaxLength` enforcement, finite timeouts, Unix nonblocking file-descriptor validation, and strict reply parsing.
+- `laravel-rust-clamav` adapter crate for Laravel for Rust 0.3 with `ClamAvConfig`, `ClamAvClient`, `ClamAvServiceProvider`, the `ClamAv` validation rule for `UploadedFile` and `Vec<UploadedFile>` inputs, fail-closed error handling with opt-in `client_exceptions` and `pass_on_error`, and a per-application `testing::fake()` helper.
+- 39 PHP conformance fixtures generated from `sunspikes/clamav-validator` v4.0.0 (`full` parity: 20 covered, 4 diverged, 0 planned), threat model (`design/threat-model.md`), libFuzzer targets with seed corpora, and full documentation in `docs/`.
