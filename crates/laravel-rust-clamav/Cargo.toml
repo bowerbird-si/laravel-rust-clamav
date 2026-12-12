@@ -15,6 +15,19 @@ homepage.workspace = true
 authors.workspace = true
 
 [dependencies]
+laravel-rust = { version = "0.3", default-features = false }
+laravel-rust-clamav-core = { version = "0.1.0", path = "../laravel-rust-clamav-core" }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tracing.workspace = true
+
+[dev-dependencies]
+laravel-rust-clamav-core = { path = "../laravel-rust-clamav-core", features = ["test-util"] }
+serde = { version = "1", features = ["derive"] }
+# 1.0.157 is the first version without RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+serde_json = "1.0.157"
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

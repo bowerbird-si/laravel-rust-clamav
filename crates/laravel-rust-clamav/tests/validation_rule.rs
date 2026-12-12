@@ -1,0 +1,377 @@
+//! End-to-end integration tests for `laravel-rust-clamav` (rule, provider, config, fake).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use laravel::Application;
+use laravel::http::UploadedFile;
+use laravel::http::client::Attachment;
+use laravel::routing::Router;
+use laravel::testing::MakesHttpRequests;
+use laravel::validation::Valid;
+use laravel_rust_clamav::testing::{self, FakeOutcome};
+use laravel_rust_clamav::{ClamAv, ClamAvConfig, ClamAvServiceProvider, PreferredSocket};
+use laravel_rust_clamav_core::mock::{MockBehavior, MockClamd, eicar_test_string};
+use tempfile::tempdir;
+
+#[laravel::input]
+#[validate(anyone)]
+struct SingleUpload {
+    #[validate(required, ClamAv::new())]
+    file: UploadedFile,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+struct MultiUpload {
+    #[validate(ClamAv::new())]
+    files: Vec<UploadedFile>,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+struct CustomMessageUpload {
+    #[validate(required, ClamAv::new().with_message("The :attribute upload failed virus screening."))]
+    document: UploadedFile,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+struct StringFieldWithClamAv {
+    #[validate(ClamAv::new())]
+    file: String,
+}
+
+async fn upload_single(Valid(form): Valid<SingleUpload>) -> String {
+    format!("ok:{}", form.file.client_name())
+}
+
+async fn upload_multi(Valid(form): Valid<MultiUpload>) -> String {
+    format!("count:{}", form.files.len())
+}
+
+async fn upload_custom(Valid(form): Valid<CustomMessageUpload>) -> String {
+    format!("ok:{}", form.document.client_name())
+}
+
+async fn upload_string(Valid(form): Valid<StringFieldWithClamAv>) -> String {
+    form.file
+}
+
+fn build_app_with(configure: impl FnOnce(&mut ClamAvConfig) + Send + 'static) -> Application {
+    build_app_with_env([("APP_ENV", "testing")], configure)
+}
+
+fn build_app_with_env<const N: usize>(
+    env_pairs: [(&'static str, &'static str); N],
+    configure: impl FnOnce(&mut ClamAvConfig) + Send + 'static,
+) -> Application {
+    let mut builder =
+        Application::configure().with_env("APP_KEY", "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    for (k, v) in env_pairs {
+        builder = builder.with_env(k, v);
+    }
+    builder
+        .with_providers(|providers| {
+            providers.add(ClamAvServiceProvider::new());
+        })
+        .with_config(move |config, _env| {
+            configure(config.section_mut::<ClamAvConfig>());
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.post("/upload", upload_single);
+                route.post("/upload-multi", upload_multi);
+                route.post("/upload-custom", upload_custom);
+                route.post("/upload-string", upload_string);
+            });
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn multipart_single_and_multi_file_uploads_against_mock_clamd() {
+    let mock = MockClamd::start_tcp(MockBehavior::default()).await.unwrap();
+    let uri = mock.tcp_uri().unwrap();
+
+    let app = build_app_with(move |cfg| {
+        cfg.preferred_socket = PreferredSocket::TcpSocket;
+        cfg.tcp_socket = Some(uri);
+    });
+
+    // Clean single file passes.
+    app.post("/upload")
+        .header("accept", "application/json")
+        .attach(
+            "file",
+            Attachment::from_data(b"hello world".to_vec(), "hello.txt"),
+        )
+        .await
+        .assert_ok()
+        .assert_see("ok:hello.txt");
+
+    // Infected single file (EICAR) fails with 422 and default message.
+    let res = app
+        .post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(eicar_test_string(), "eicar.txt"))
+        .await;
+    res.assert_unprocessable();
+    let body = res.text();
+    assert!(
+        body.contains("file contains virus."),
+        "expected default message in body, got: {body}"
+    );
+
+    // Custom message override works.
+    let custom_res = app
+        .post("/upload-custom")
+        .header("accept", "application/json")
+        .attach(
+            "document",
+            Attachment::from_data(eicar_test_string(), "eicar.txt"),
+        )
+        .await;
+    custom_res.assert_unprocessable();
+    assert!(
+        custom_res
+            .text()
+            .contains("The document upload failed virus screening.")
+    );
+
+    // Multi-file upload: all clean passes.
+    app.post("/upload-multi")
+        .header("accept", "application/json")
+        .attach("files[]", Attachment::from_data(b"first".to_vec(), "a.txt"))
+        .attach("files[]", Attachment::from_data(b"second".to_vec(), "b.txt"))
+        .await
+        .assert_ok()
+        .assert_see("count:2");
+
+    // Multi-file upload: one EICAR fails.
+    app.post("/upload-multi")
+        .header("accept", "application/json")
+        .attach("files[]", Attachment::from_data(b"first".to_vec(), "a.txt"))
+        .attach("files[]", Attachment::from_data(eicar_test_string(), "eicar.txt"))
+        .attach("files[]", Attachment::from_data(b"third".to_vec(), "c.txt"))
+        .await
+        .assert_unprocessable();
+}
+
+#[tokio::test]
+async fn rejects_string_paths_in_validation_rule_without_reading_disk() {
+    let dir = tempdir().unwrap();
+    let local_file = dir.path().join("secret.txt");
+    std::fs::write(&local_file, b"local server file").unwrap();
+
+    let mock = MockClamd::start_tcp(MockBehavior::default()).await.unwrap();
+    let uri = mock.tcp_uri().unwrap();
+
+    let app = build_app_with(move |cfg| {
+        cfg.preferred_socket = PreferredSocket::TcpSocket;
+        cfg.tcp_socket = Some(uri);
+    });
+
+    app.post("/upload-string")
+        .header("accept", "application/json")
+        .json(serde_json::json!({
+            "file": local_file.to_string_lossy()
+        }))
+        .await
+        .assert_unprocessable();
+
+    assert_eq!(
+        mock.connection_count(),
+        0,
+        "string form input must never open a local file or contact clamd"
+    );
+}
+
+#[tokio::test]
+async fn skip_validation_passes_without_connecting_to_clamd() {
+    let mock = MockClamd::start_tcp(MockBehavior::default()).await.unwrap();
+    let uri = mock.tcp_uri().unwrap();
+
+    let app = build_app_with_env(
+        [("APP_ENV", "testing"), ("CLAMAV_SKIP_VALIDATION", "1")],
+        move |cfg| {
+            cfg.preferred_socket = PreferredSocket::TcpSocket;
+            cfg.tcp_socket = Some(uri);
+        },
+    );
+
+    app.post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(eicar_test_string(), "eicar.txt"))
+        .await
+        .assert_ok();
+
+    assert_eq!(mock.connection_count(), 0);
+}
+
+#[tokio::test]
+async fn error_policies_fail_closed_client_exceptions_and_pass_on_error() {
+    let error_mock = MockClamd::start_tcp(MockBehavior::Error("scanner overloaded".to_owned()))
+        .await
+        .unwrap();
+    let error_uri = error_mock.tcp_uri().unwrap();
+
+    // 1. Default: fail closed (422).
+    let uri1 = error_uri.clone();
+    let fail_closed_app = build_app_with(move |cfg| {
+        cfg.preferred_socket = PreferredSocket::TcpSocket;
+        cfg.tcp_socket = Some(uri1);
+    });
+    fail_closed_app
+        .post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(b"clean".to_vec(), "a.txt"))
+        .await
+        .assert_unprocessable();
+
+    // 2. client_exceptions = true: returns 500.
+    let uri2 = error_uri.clone();
+    let exc_app = build_app_with(move |cfg| {
+        cfg.preferred_socket = PreferredSocket::TcpSocket;
+        cfg.tcp_socket = Some(uri2);
+        cfg.client_exceptions = true;
+    });
+    exc_app
+        .post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(b"clean".to_vec(), "a.txt"))
+        .await
+        .assert_status(500);
+
+    // 3. pass_on_error = true: daemon error passes, timeout passes, malformed passes...
+    let uri3 = error_uri;
+    let pass_app = build_app_with(move |cfg| {
+        cfg.preferred_socket = PreferredSocket::TcpSocket;
+        cfg.tcp_socket = Some(uri3);
+        cfg.pass_on_error = true;
+    });
+    pass_app
+        .post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(b"clean".to_vec(), "a.txt"))
+        .await
+        .assert_ok();
+
+    // ...but FOUND still fails even when pass_on_error = true!
+    let scan_mock = MockClamd::start_tcp(MockBehavior::default()).await.unwrap();
+    let scan_uri = scan_mock.tcp_uri().unwrap();
+    let pass_on_err_scan_app = build_app_with(move |cfg| {
+        cfg.preferred_socket = PreferredSocket::TcpSocket;
+        cfg.tcp_socket = Some(scan_uri);
+        cfg.pass_on_error = true;
+    });
+    pass_on_err_scan_app
+        .post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(eicar_test_string(), "eicar.txt"))
+        .await
+        .assert_unprocessable();
+}
+
+#[tokio::test]
+async fn testing_fake_supports_all_modes_sequences_and_rejects_production() {
+    let app = build_app_with(|cfg| {
+        cfg.preferred_socket = PreferredSocket::TcpSocket;
+        cfg.tcp_socket = Some("tcp://127.0.0.1:1".to_owned());
+        cfg.socket_read_timeout = Duration::from_secs(2).into();
+    });
+    app.boot().await.unwrap();
+
+    let fake = app.scope(|| async { testing::fake().await }).await.unwrap();
+    fake.assert_nothing_scanned();
+
+    // Default clean fake passes without touching any socket.
+    app.post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(b"data".to_vec(), "doc.pdf"))
+        .await
+        .assert_ok();
+    fake.assert_scanned_times(1);
+    assert_eq!(fake.scanned()[0].name.as_deref(), Some("doc.pdf"));
+    assert_eq!(fake.scanned()[0].size, Some(4));
+
+    // Infected fake fails with 422.
+    fake.infected_eicar();
+    app.post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(b"data".to_vec(), "doc.pdf"))
+        .await
+        .assert_unprocessable();
+
+    // Timeout, unreachable, malformed, daemon_error all fail closed by default.
+    fake.timeout();
+    app.post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(b"data".to_vec(), "doc.pdf"))
+        .await
+        .assert_unprocessable();
+
+    fake.unreachable();
+    app.post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(b"data".to_vec(), "doc.pdf"))
+        .await
+        .assert_unprocessable();
+
+    fake.malformed_reply();
+    app.post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(b"data".to_vec(), "doc.pdf"))
+        .await
+        .assert_unprocessable();
+
+    // FileUnreadable returns 500 (matching PHP's forNonReadableFile).
+    fake.file_unreadable();
+    app.post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(b"data".to_vec(), "doc.pdf"))
+        .await
+        .assert_status(500);
+
+    // Sequence supports per-file responses in multi-file upload.
+    fake.clean().sequence([
+        FakeOutcome::Clean,
+        FakeOutcome::Infected("Eicar-Signature".to_owned()),
+    ]);
+    app.post("/upload-multi")
+        .header("accept", "application/json")
+        .attach("files[]", Attachment::from_data(b"ok".to_vec(), "1.txt"))
+        .attach("files[]", Attachment::from_data(b"bad".to_vec(), "2.txt"))
+        .await
+        .assert_unprocessable();
+
+    // Production app refuses testing::fake().
+    let prod_app = build_app_with_env([("APP_ENV", "production")], |_| {});
+    prod_app.boot().await.unwrap();
+    let err = prod_app.scope(|| async { testing::fake().await }).await;
+    assert!(
+        err.is_err(),
+        "testing::fake() must refuse outside APP_ENV=testing"
+    );
+}
+
+#[tokio::test]
+async fn provider_boot_rejects_invalid_config() {
+    let app = build_app_with(|cfg| {
+        cfg.client_exceptions = true;
+        cfg.pass_on_error = true;
+    });
+    assert!(app.boot().await.is_err());
+
+    let bad_env_app = build_app_with_env(
+        [("APP_ENV", "testing"), ("CLAMAV_PREFERRED_SOCKET", "udp")],
+        |_| {},
+    );
+    assert!(bad_env_app.boot().await.is_err());
+
+    let bad_unix_app = build_app_with(|cfg| {
+        cfg.preferred_socket = PreferredSocket::UnixSocket;
+        cfg.unix_socket = PathBuf::new();
+    });
+    assert!(bad_unix_app.boot().await.is_err());
+}
