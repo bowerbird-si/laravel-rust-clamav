@@ -375,3 +375,208 @@ async fn provider_boot_rejects_invalid_config() {
     });
     assert!(bad_unix_app.boot().await.is_err());
 }
+
+#[tokio::test]
+async fn production_errors_and_logs_exclude_scanner_markers_and_socket_paths() {
+    use std::sync::{Arc, Mutex};
+    use tracing::field::{Field, Visit};
+
+    #[derive(Default)]
+    struct CaptureSubscriber {
+        events: Arc<Mutex<Vec<String>>>,
+    }
+    struct FieldRecorder(String);
+    impl Visit for FieldRecorder {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0.push_str(&format!(" {}={value:?}", field.name()));
+        }
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0.push_str(&format!(" {}={value}", field.name()));
+        }
+    }
+    impl tracing::Subscriber for CaptureSubscriber {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut rec = FieldRecorder(String::new());
+            event.record(&mut rec);
+            if let Ok(mut guard) = self.events.lock() {
+                guard.push(rec.0);
+            }
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = CaptureSubscriber {
+        events: Arc::clone(&events),
+    };
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let marker = "SECRET_DAEMON_MARKER_9911";
+    let error_mock = MockClamd::start_tcp(MockBehavior::Error(marker.to_owned()))
+        .await
+        .unwrap();
+    let error_uri = error_mock.tcp_uri().unwrap();
+
+    let prod_err_app = build_app_with_env([("APP_ENV", "production"), ("APP_DEBUG", "false")], move |cfg| {
+        cfg.preferred_socket = PreferredSocket::TcpSocket;
+        cfg.tcp_socket = Some(error_uri);
+        cfg.client_exceptions = true;
+    });
+
+    let res = prod_err_app
+        .post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(b"clean".to_vec(), "a.txt"))
+        .await;
+    res.assert_status(500);
+    let body = res.text();
+    assert!(
+        !body.contains(marker),
+        "HTTP 500 body leaked daemon reason: {body}"
+    );
+    assert!(
+        !body.contains("127.0.0.1"),
+        "HTTP 500 body leaked daemon address: {body}"
+    );
+
+    // Also test unreachable Unix socket with distinctive path marker.
+    let dir = tempdir().unwrap();
+    let secret_socket = dir.path().join("internal_clamd_secret_7733.ctl");
+    let secret_socket_str = secret_socket.to_string_lossy().into_owned();
+    let prod_conn_app = build_app_with_env([("APP_ENV", "production"), ("APP_DEBUG", "false")], move |cfg| {
+        cfg.preferred_socket = PreferredSocket::UnixSocket;
+        cfg.unix_socket = secret_socket;
+        cfg.tcp_socket = None;
+        cfg.client_exceptions = true;
+    });
+    let conn_res = prod_conn_app
+        .post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(b"clean".to_vec(), "a.txt"))
+        .await;
+    conn_res.assert_status(500);
+    let conn_body = conn_res.text();
+    assert!(
+        !conn_body.contains("internal_clamd_secret_7733"),
+        "HTTP 500 body leaked socket path: {conn_body}"
+    );
+
+    // Also test FOUND log redaction (signature must not be logged raw).
+    let scan_mock = MockClamd::start_tcp(MockBehavior::default()).await.unwrap();
+    let scan_uri = scan_mock.tcp_uri().unwrap();
+    let prod_found_app =
+        build_app_with_env([("APP_ENV", "production"), ("APP_DEBUG", "false")], move |cfg| {
+            cfg.preferred_socket = PreferredSocket::TcpSocket;
+            cfg.tcp_socket = Some(scan_uri);
+        });
+    prod_found_app
+        .post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(eicar_test_string(), "eicar.txt"))
+        .await
+        .assert_unprocessable();
+
+    let logged = events.lock().unwrap().join("\n");
+    assert!(
+        !logged.contains(marker),
+        "logs leaked raw daemon reason: {logged}"
+    );
+    assert!(
+        !logged.contains(&secret_socket_str),
+        "logs leaked socket path: {logged}"
+    );
+    assert!(
+        !logged.contains("Eicar-Signature"),
+        "logs leaked raw daemon signature: {logged}"
+    );
+}
+
+#[tokio::test]
+async fn trailing_found_cannot_pass_even_with_pass_on_error_enabled() {
+    let split_mock = MockClamd::start_tcp(MockBehavior::SplitRawReply(vec![
+        b"stream: OK\0".to_vec(),
+        b"stream: Eicar-Signature FOUND\0".to_vec(),
+    ]))
+    .await
+    .unwrap();
+    let uri = split_mock.tcp_uri().unwrap();
+
+    let app = build_app_with(move |cfg| {
+        cfg.preferred_socket = PreferredSocket::TcpSocket;
+        cfg.tcp_socket = Some(uri);
+        cfg.pass_on_error = true;
+    });
+
+    app.post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(b"payload".to_vec(), "a.txt"))
+        .await
+        .assert_unprocessable();
+}
+
+#[tokio::test]
+async fn batch_scan_preserves_later_fatal_error_after_earlier_infection() {
+    let app = build_app_with(|cfg| {
+        cfg.client_exceptions = true;
+    });
+    app.boot().await.unwrap();
+
+    let fake = app.scope(|| async { testing::fake().await }).await.unwrap();
+    fake.sequence([
+        FakeOutcome::Infected("Eicar-Signature".to_owned()),
+        FakeOutcome::DaemonError("scanner failure".to_owned()),
+    ]);
+
+    app.post("/upload-multi")
+        .header("accept", "application/json")
+        .attach("files[]", Attachment::from_data(b"one".to_vec(), "1.txt"))
+        .attach("files[]", Attachment::from_data(b"two".to_vec(), "2.txt"))
+        .await
+        .assert_status(500);
+    fake.assert_scanned_times(2);
+}
+
+#[tokio::test]
+async fn stale_fake_handle_cannot_resurrect_or_mutate_after_restore() {
+    let mock = MockClamd::start_tcp(MockBehavior::default()).await.unwrap();
+    let uri = mock.tcp_uri().unwrap();
+
+    let app = build_app_with(move |cfg| {
+        cfg.preferred_socket = PreferredSocket::TcpSocket;
+        cfg.tcp_socket = Some(uri);
+    });
+    app.boot().await.unwrap();
+
+    let first_fake = app.scope(|| async { testing::fake().await }).await.unwrap();
+    first_fake.infected_eicar();
+    app.scope(|| async { testing::restore().await }).await.unwrap();
+
+    // Mutating the stale handle must NOT re-install fake state.
+    first_fake.infected_eicar();
+    app.post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(b"clean".to_vec(), "a.txt"))
+        .await
+        .assert_ok();
+    assert_eq!(mock.connection_count(), 1);
+
+    // Installing a second fake and mutating the first handle must NOT alter the second fake.
+    let second_fake = app.scope(|| async { testing::fake().await }).await.unwrap();
+    second_fake.clean();
+    first_fake.infected_eicar();
+    app.post("/upload")
+        .header("accept", "application/json")
+        .attach("file", Attachment::from_data(b"clean".to_vec(), "b.txt"))
+        .await
+        .assert_ok();
+    second_fake.assert_scanned_times(1);
+}

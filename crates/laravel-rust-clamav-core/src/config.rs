@@ -15,9 +15,6 @@ pub const DEFAULT_UNIX_SOCKET: &str = "/var/run/clamav/clamd.ctl";
 pub const DEFAULT_TCP_SOCKET: &str = "tcp://127.0.0.1:3310";
 
 /// Default connect timeout (5 seconds).
-///
-/// Unlike PHP's default `null` (no explicit connect timeout), this crate defaults to a finite
-/// timeout so an unreachable daemon cannot stall request workers indefinitely.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Default read/write timeout (30 seconds), matching PHP's `config('clamav.socket_read_timeout')`.

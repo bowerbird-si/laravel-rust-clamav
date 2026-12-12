@@ -2,7 +2,7 @@
 
 use crate::ClamAvError;
 
-/// Maximum number of bytes accepted for a single `clamd` reply record.
+/// Maximum number of bytes accepted for a `clamd` reply stream.
 ///
 /// Real `clamd` replies for `INSTREAM`, `PING`, and `VERSION` are short single-line records
 /// (typically under 256 bytes). Capping reads at 4 KiB prevents a misbehaving peer from
@@ -12,8 +12,7 @@ pub const MAX_REPLY_BYTES: usize = 4096;
 /// Wire framing mode for `clamd` commands and replies.
 ///
 /// ClamAV recommends `z`-prefixed NUL-terminated commands (`Framing::Null`). `n`-prefixed
-/// newline-terminated commands (`Framing::Newline`) are also supported and match what PHP's
-/// `xenolope/quahog` sends.
+/// newline-terminated commands (`Framing::Newline`) are also supported.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Framing {
@@ -81,7 +80,8 @@ pub enum ScanResult {
         /// Signature name reported by `clamd` (for example `"Eicar-Signature"`).
         signature: String,
     },
-    /// The daemon could not complete the scan (`<target>: <message> ERROR`).
+    /// The daemon could not complete the scan (`<target>: <message> ERROR` or targetless
+    /// `INSTREAM size limit exceeded. ERROR`).
     Error {
         /// Target label returned by `clamd` (usually `"stream"`).
         target: String,
@@ -206,12 +206,13 @@ fn strip_reply_frame(raw: &[u8], framing: Framing) -> Result<&str, ClamAvError> 
     Ok(text)
 }
 
-/// Parses a raw `INSTREAM` scan reply according to `framing`.
+/// Parses a single framed `INSTREAM` scan reply according to `framing`.
 ///
 /// Accepts:
 /// - `<target>: OK`
 /// - `<target>: <signature> FOUND`
 /// - `<target>: <message> ERROR`
+/// - `INSTREAM size limit exceeded. ERROR` (targetless quota error emitted by `clamd`)
 ///
 /// Any other format, missing terminator, embedded delimiter, or non-UTF-8 bytes returns
 /// [`ClamAvError::Protocol`].
@@ -221,51 +222,131 @@ fn strip_reply_frame(raw: &[u8], framing: Framing) -> Result<&str, ClamAvError> 
 /// Returns [`ClamAvError::Protocol`] if `raw` is not a valid framed `clamd` scan reply.
 pub fn parse_scan_reply(raw: &[u8], framing: Framing) -> Result<ScanResult, ClamAvError> {
     let text = strip_reply_frame(raw, framing)?;
+    parse_scan_record_text(text)
+}
 
-    let (target, status_body) = text.split_once(": ").ok_or_else(|| ClamAvError::Protocol {
-        message: "scan reply missing ': ' separator".to_owned(),
-    })?;
+fn parse_scan_record_text(text: &str) -> Result<ScanResult, ClamAvError> {
+    if let Some((target, status_body)) = text.split_once(": ") {
+        if target.is_empty() {
+            return Err(ClamAvError::Protocol {
+                message: "scan reply has empty target".to_owned(),
+            });
+        }
 
-    if target.is_empty() {
+        if status_body == "OK" {
+            return Ok(ScanResult::Ok {
+                target: target.to_owned(),
+            });
+        }
+
+        if let Some(signature) = status_body.strip_suffix(" FOUND") {
+            let signature = signature.trim();
+            if signature.is_empty() {
+                return Err(ClamAvError::Protocol {
+                    message: "FOUND reply has empty signature".to_owned(),
+                });
+            }
+            return Ok(ScanResult::Found {
+                target: target.to_owned(),
+                signature: signature.to_owned(),
+            });
+        }
+
+        if let Some(error_message) = status_body.strip_suffix(" ERROR") {
+            let error_message = error_message.trim();
+            if error_message.is_empty() {
+                return Err(ClamAvError::Protocol {
+                    message: "ERROR reply has empty reason".to_owned(),
+                });
+            }
+            return Ok(ScanResult::Error {
+                target: target.to_owned(),
+                message: error_message.to_owned(),
+            });
+        }
+
         return Err(ClamAvError::Protocol {
-            message: "scan reply has empty target".to_owned(),
+            message: "unrecognized scan status in daemon reply".to_owned(),
         });
     }
 
-    if status_body == "OK" {
-        return Ok(ScanResult::Ok {
-            target: target.to_owned(),
-        });
-    }
-
-    if let Some(signature) = status_body.strip_suffix(" FOUND") {
-        let signature = signature.trim();
-        if signature.is_empty() {
-            return Err(ClamAvError::Protocol {
-                message: "FOUND reply has empty signature".to_owned(),
-            });
-        }
-        return Ok(ScanResult::Found {
-            target: target.to_owned(),
-            signature: signature.to_owned(),
-        });
-    }
-
-    if let Some(error_message) = status_body.strip_suffix(" ERROR") {
+    // Real `clamd` emits `INSTREAM size limit exceeded. ERROR` without a `stream: ` prefix.
+    if let Some(error_message) = text.strip_suffix(" ERROR") {
         let error_message = error_message.trim();
-        if error_message.is_empty() {
-            return Err(ClamAvError::Protocol {
-                message: "ERROR reply has empty reason".to_owned(),
+        if error_message
+            .to_ascii_lowercase()
+            .starts_with("instream size limit exceeded")
+        {
+            return Ok(ScanResult::Error {
+                target: "stream".to_owned(),
+                message: error_message.to_owned(),
             });
         }
-        return Ok(ScanResult::Error {
-            target: target.to_owned(),
-            message: error_message.to_owned(),
-        });
     }
 
     Err(ClamAvError::Protocol {
-        message: "unrecognized scan status in daemon reply".to_owned(),
+        message: "scan reply missing ': ' separator".to_owned(),
+    })
+}
+
+/// Parses the complete byte stream read through EOF for an `INSTREAM` command.
+///
+/// Requires exactly one valid framed record for a clean verdict (`ScanResult::Ok`). If multiple
+/// records arrive on the same connection:
+/// - if any record parses as `ScanResult::Found`, returns that `Found` verdict so `pass_on_error`
+///   cannot turn a hidden detection into a pass;
+/// - otherwise returns [`ClamAvError::Protocol`] so trailing records or unframed bytes never
+///   silently pass as clean.
+///
+/// # Errors
+///
+/// Returns [`ClamAvError::Protocol`] if the stream is empty, exceeds [`MAX_REPLY_BYTES`], lacks a
+/// terminator, or contains unexpected trailing records without a `FOUND` detection.
+pub fn parse_scan_reply_stream(raw: &[u8], framing: Framing) -> Result<ScanResult, ClamAvError> {
+    if raw.is_empty() {
+        return Err(ClamAvError::Protocol {
+            message: "empty reply from daemon".to_owned(),
+        });
+    }
+    if raw.len() > MAX_REPLY_BYTES {
+        return Err(ClamAvError::Protocol {
+            message: format!("daemon reply exceeded {MAX_REPLY_BYTES} bytes"),
+        });
+    }
+
+    let term = framing.terminator();
+    let mut records = Vec::new();
+    let mut start = 0usize;
+    let mut has_unterminated_tail = false;
+
+    for (idx, &byte) in raw.iter().enumerate() {
+        if byte == term {
+            records.push(&raw[start..=idx]);
+            start = idx + 1;
+        }
+    }
+    if start < raw.len() {
+        has_unterminated_tail = true;
+    }
+
+    if records.len() == 1 && !has_unterminated_tail {
+        return parse_scan_reply(records[0], framing);
+    }
+
+    // Multiple records or trailing bytes: preserve any `FOUND` detection before reporting a
+    // protocol error so fail-open policies can never mask a virus detection.
+    for record in &records {
+        if let Ok(found @ ScanResult::Found { .. }) = parse_scan_reply(record, framing) {
+            return Ok(found);
+        }
+    }
+
+    Err(ClamAvError::Protocol {
+        message: if has_unterminated_tail {
+            "reply missing terminator or contains trailing unterminated bytes".to_owned()
+        } else {
+            "unexpected multiple reply records from daemon".to_owned()
+        },
     })
 }
 
@@ -347,6 +428,38 @@ mod tests {
             assert!(parsed_err.is_error());
             assert!(parsed_err.is_size_limit_exceeded());
             assert_eq!(parsed_err.reason(), Some("INSTREAM size limit exceeded."));
+
+            // Real clamd targetless INSTREAM quota error.
+            let targetless = [b"INSTREAM size limit exceeded. ERROR".as_slice(), term].concat();
+            let parsed_targetless = parse_scan_reply(&targetless, framing).unwrap();
+            assert!(parsed_targetless.is_error());
+            assert!(parsed_targetless.is_size_limit_exceeded());
+            assert_eq!(parsed_targetless.target(), "stream");
+        }
+    }
+
+    #[test]
+    fn stream_parser_preserves_trailing_found_and_rejects_trailing_junk() {
+        for (framing, term) in [
+            (Framing::Null, b"\0".as_slice()),
+            (Framing::Newline, b"\n".as_slice()),
+        ] {
+            let ok_then_found = [
+                b"stream: OK".as_slice(),
+                term,
+                b"stream: Eicar-Signature FOUND".as_slice(),
+                term,
+            ]
+            .concat();
+            let res = parse_scan_reply_stream(&ok_then_found, framing).unwrap();
+            assert!(res.is_found());
+            assert_eq!(res.signature(), Some("Eicar-Signature"));
+
+            let double_ok = [b"stream: OK".as_slice(), term, b"stream: OK".as_slice(), term].concat();
+            assert!(parse_scan_reply_stream(&double_ok, framing).is_err());
+
+            let trailing_unterminated = [b"stream: OK".as_slice(), term, b"extra".as_slice()].concat();
+            assert!(parse_scan_reply_stream(&trailing_unterminated, framing).is_err());
         }
     }
 

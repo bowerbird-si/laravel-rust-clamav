@@ -59,6 +59,7 @@ fn read_framing(env: &Env) -> Option<Framing> {
 
 /// Invalid `clamav` configuration setting.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 #[error("{message}")]
 pub struct ConfigError {
     message: String,
@@ -115,8 +116,7 @@ pub struct ClamAvConfig {
 
     /// Maximum time to wait when connecting to `clamd` (`CLAMAV_SOCKET_CONNECT_TIMEOUT`, seconds).
     ///
-    /// Defaults to 5 seconds (diverges from PHP's unbounded `null` so unreachable daemons fail
-    /// closed promptly).
+    /// Defaults to a 5-second connect timeout; configurable via `CLAMAV_SOCKET_CONNECT_TIMEOUT`.
     ///
     /// PHP equivalent: `config('clamav.socket_connect_timeout')`.
     #[env("CLAMAV_SOCKET_CONNECT_TIMEOUT", seconds, default = DEFAULT_CONNECT_TIMEOUT.as_secs())]

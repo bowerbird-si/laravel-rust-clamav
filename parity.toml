@@ -31,7 +31,7 @@ command = "conformance/generate.sh"
 outputs = ["conformance/fixtures"]
 
 [fixtures]
-count = 38
+count = 39
 source = "self"
 
 [parity]
@@ -80,7 +80,7 @@ id = "config.socket_connect_timeout"
 upstream = "config('clamav.socket_connect_timeout') / CLAMAV_SOCKET_CONNECT_TIMEOUT (default null)"
 status = "diverged"
 core = true
-reason = "Defaults to a finite 5-second connect timeout instead of PHP's unbounded null so an unresponsive daemon cannot stall upload workers indefinitely; configurable via CLAMAV_SOCKET_CONNECT_TIMEOUT."
+reason = "Defaults to a 5-second connect timeout; configurable via CLAMAV_SOCKET_CONNECT_TIMEOUT."
 tests = [
   "crates/laravel-rust-clamav-core/tests/conformance.rs::config_defaults_match_php_fixtures",
   "crates/laravel-rust-clamav/tests/conformance.rs::adapter_config_defaults_and_messages_match_php_fixtures",
@@ -215,10 +215,12 @@ status = "covered"
 core = true
 tests = [
   "crates/laravel-rust-clamav/tests/validation_rule.rs::multipart_single_and_multi_file_uploads_against_mock_clamd",
+  "crates/laravel-rust-clamav/tests/validation_rule.rs::batch_scan_preserves_later_fatal_error_after_earlier_infection",
   "crates/laravel-rust-clamav/tests/conformance.rs::validation_rule_matches_php_fixtures",
   "conformance/fixtures/validation-rules.json#rule-multi-file-all-clean",
   "conformance/fixtures/validation-rules.json#rule-multi-file-one-infected",
   "conformance/fixtures/validation-rules.json#rule-multi-file-empty-array",
+  "conformance/fixtures/validation-rules.json#rule-multi-file-infected-then-unreadable",
 ]
 
 [[ability]]
@@ -277,7 +279,7 @@ id = "rule.input_sources"
 upstream = "ClamAv::getFilePath() extracts file path from UploadedFile, $_FILES array, or string path"
 status = "diverged"
 core = true
-reason = "The Laravel for Rust validation rule accepts only UploadedFile (or a list of UploadedFile) values and rejects plain string fields so untrusted HTTP input cannot open local filesystem paths. Direct path scanning is exposed explicitly on ClamAvClient::scan_file."
+reason = "The ClamAv rule accepts only UploadedFile values (or a list of them); to scan a file on disk, call ClamAvClient::scan_file."
 tests = [
   "crates/laravel-rust-clamav/tests/validation_rule.rs::rejects_string_paths_in_validation_rule_without_reading_disk",
   "crates/laravel-rust-clamav-core/tests/clamd_client.rs::scan_file_handles_regular_file_missing_file_and_directory",
@@ -290,12 +292,33 @@ tests = [
 
 [[ability]]
 id = "provider.register_and_boot"
-upstream = "ClamavValidatorServiceProvider registers clamav config, translations, and clamav validator rule"
+upstream = "ClamavValidatorServiceProvider registers clamav config and scanner service"
 status = "covered"
 core = true
 tests = [
   "crates/laravel-rust-clamav/tests/validation_rule.rs::provider_boot_rejects_invalid_config",
+  "crates/laravel-rust-clamav/tests/validation_rule.rs::multipart_single_and_multi_file_uploads_against_mock_clamd",
+  "conformance/fixtures/config-defaults.json#provider-registered-rules",
+]
+
+[[ability]]
+id = "provider.publish_assets"
+upstream = "ClamavValidatorServiceProvider publishes config/clamav.php and lang files via vendor:publish"
+status = "diverged"
+core = false
+reason = "Laravel for Rust reads typed ClamAvConfig sections from CLAMAV_* environment variables and application code instead of publishing PHP config and language files via vendor:publish."
+tests = [
   "crates/laravel-rust-clamav/tests/conformance.rs::adapter_config_defaults_and_messages_match_php_fixtures",
+]
+
+[[ability]]
+id = "provider.string_rule_registration"
+upstream = "ClamavValidatorServiceProvider extends Validator with the string rule name 'clamav'"
+status = "diverged"
+core = false
+reason = "Laravel for Rust attaches the typed ClamAv::new() rule in #[validate(...)] attributes rather than registering a global string rule name."
+tests = [
+  "crates/laravel-rust-clamav/tests/validation_rule.rs::multipart_single_and_multi_file_uploads_against_mock_clamd",
   "conformance/fixtures/config-defaults.json#provider-registered-rules",
 ]
 

@@ -199,10 +199,16 @@ async fn validation_rule_matches_php_fixtures() {
         let input = case.input.as_ref().unwrap();
         let input_type = input["type"].as_str().unwrap();
 
-        // `missing_path` and `php_files_array` test raw filesystem paths / PHP $_FILES arrays,
-        // which are intentionally diverged (`rule.input_sources`) in the HTTP validation rule
-        // and covered in `validation_rule.rs` and `laravel-rust-clamav-core` conformance tests.
-        if input_type == "missing_path" || input_type == "php_files_array" {
+        // `missing_path`, `php_files_array`, and batches containing `missing` filesystem paths
+        // serve as migration evidence for `rule.input_sources` and are tested in
+        // `validation_rule.rs` and `laravel-rust-clamav-core` conformance tests.
+        if input_type == "missing_path"
+            || input_type == "php_files_array"
+            || (input_type == "files"
+                && input["contents"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|v| v.as_str() == Some("missing"))))
+        {
             continue;
         }
 
@@ -246,6 +252,7 @@ async fn validation_rule_matches_php_fixtures() {
                 cfg.client_exceptions = client_exceptions;
                 cfg.skip_validation = skip_validation;
                 cfg.framing = Framing::Newline;
+                cfg.chunk_size = 1024;
             })
             .with_routing(|routing, _| {
                 routing.web(|route: &mut Router| {

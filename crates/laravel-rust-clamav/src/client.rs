@@ -1,6 +1,7 @@
 //! Application ClamAV client singleton with per-application test fake support.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use laravel::http::UploadedFile;
@@ -24,6 +25,7 @@ struct Inner {
     config: ClamAvConfig,
     core: ClamdClient,
     fake: Mutex<Option<FakeState>>,
+    next_fake_generation: AtomicU64,
 }
 
 impl std::fmt::Debug for ClamAvClient {
@@ -49,6 +51,7 @@ impl ClamAvClient {
                 config,
                 core,
                 fake: Mutex::new(None),
+                next_fake_generation: AtomicU64::new(1),
             }),
         })
     }
@@ -84,7 +87,7 @@ impl ClamAvClient {
     }
 
     /// Streams an [`UploadedFile`] from its temporary path to `clamd` without buffering the whole
-    /// file in memory.
+    /// file in memory, refusing to follow symlinks at the temporary path.
     ///
     /// # Errors
     ///
@@ -96,13 +99,13 @@ impl ClamAvClient {
         if let Some(outcome) = self.fake_scan(record) {
             return outcome;
         }
-        self.inner.core.scan_file(file.path()).await
+        self.inner.core.scan_file_nofollow(file.path()).await
     }
 
     /// Streams a local file at `path` to `clamd`.
     ///
-    /// This method is intentionally explicit and separate from the [`ClamAv`](crate::ClamAv)
-    /// validation rule so untrusted HTTP form strings are never treated as filesystem paths.
+    /// Follows symlinks to regular files and rejects directories, FIFOs, sockets, and device nodes
+    /// without blocking. Use this method to scan files on disk outside HTTP validation.
     ///
     /// # Errors
     ///
@@ -150,25 +153,40 @@ impl ClamAvClient {
         self.inner.core.scan_reader(reader).await
     }
 
-    pub(crate) fn set_fake(&self, state: Option<FakeState>) {
+    pub(crate) fn install_fake(&self) -> u64 {
+        let generation = self.inner.next_fake_generation.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut guard) = self.inner.fake.lock() {
-            *guard = state;
+            *guard = Some(FakeState::with_generation(generation));
+        }
+        generation
+    }
+
+    pub(crate) fn clear_fake(&self) {
+        if let Ok(mut guard) = self.inner.fake.lock() {
+            *guard = None;
         }
     }
 
-    pub(crate) fn retarget_fake(&self, f: impl FnOnce(&mut FakeState)) {
-        if let Ok(mut guard) = self.inner.fake.lock() {
-            let state = guard.get_or_insert_with(FakeState::default);
+    pub(crate) fn retarget_fake(&self, generation: u64, f: impl FnOnce(&mut FakeState)) {
+        if let Ok(mut guard) = self.inner.fake.lock()
+            && let Some(state) = guard.as_mut()
+            && state.generation == generation
+        {
             f(state);
         }
     }
 
-    pub(crate) fn scanned(&self) -> Vec<ScannedFile> {
+    pub(crate) fn scanned(&self, generation: u64) -> Vec<ScannedFile> {
         self.inner
             .fake
             .lock()
             .ok()
-            .and_then(|guard| guard.as_ref().map(|state| state.scanned.clone()))
+            .and_then(|guard| {
+                guard
+                    .as_ref()
+                    .filter(|state| state.generation == generation)
+                    .map(|state| state.scanned.clone())
+            })
             .unwrap_or_default()
     }
 

@@ -1,7 +1,7 @@
 //! Async `clamd` network client (`INSTREAM`, `PING`, `VERSION`).
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -10,16 +10,27 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 #[cfg(unix)]
 use tokio::net::UnixStream;
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::time::{Instant, timeout_at};
 
-use crate::protocol::{parse_ping_reply, parse_scan_reply, parse_version_reply};
-use crate::{ClamAvError, ClientConfig, Endpoint, Framing, MAX_REPLY_BYTES, ScanResult};
+use crate::protocol::{parse_ping_reply, parse_scan_reply_stream, parse_version_reply};
+use crate::{ClamAvError, ClientConfig, Endpoint, MAX_REPLY_BYTES, ScanResult};
 
 /// Transport stream connected to `clamd`.
 enum DaemonStream {
     Tcp(TcpStream),
     #[cfg(unix)]
     Unix(UnixStream),
+}
+
+impl DaemonStream {
+    /// Non-blocking check for whether the daemon has already sent bytes or closed the socket.
+    fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(stream) => stream.try_read(buf),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.try_read(buf),
+        }
+    }
 }
 
 impl AsyncRead for DaemonStream {
@@ -60,8 +71,9 @@ impl AsyncWrite for DaemonStream {
 
 /// Async client for the ClamAV daemon (`clamd`) protocol.
 ///
-/// Opens a fresh socket connection per command (`INSTREAM`, `PING`, or `VERSION`) with finite
-/// connect, write, and read timeouts, matching PHP's `sunspikes/clamav-validator` behaviour.
+/// Opens a fresh socket connection per command (`INSTREAM`, `PING`, or `VERSION`) with a single
+/// overall deadline covering connect, source reads, writes, flush, and reading the complete reply
+/// through EOF.
 #[derive(Debug, Clone)]
 pub struct ClamdClient {
     config: ClientConfig,
@@ -91,11 +103,23 @@ impl ClamdClient {
     /// Returns an error if connecting fails, the operation times out, or the daemon does not
     /// answer `PONG`.
     pub async fn ping(&self) -> Result<(), ClamAvError> {
-        let mut stream = self.connect().await?;
+        let overall = self.overall_deadline();
+        let mut stream = self.connect(overall).await?;
         let framing = self.config.framing;
-        self.write_all(&mut stream, framing.ping_command()).await?;
-        self.flush(&mut stream).await?;
-        let reply = self.read_reply(&mut stream, framing).await?;
+        let io_deadline = self.io_deadline(overall);
+        self.write_all(&mut stream, framing.ping_command(), io_deadline)
+            .await?;
+        self.flush(&mut stream, io_deadline).await?;
+        let (reply, peer_reset) = self.read_reply_until_eof(&mut stream, io_deadline).await?;
+        if peer_reset {
+            return Err(ClamAvError::Io {
+                operation: "read",
+                source: io::Error::new(
+                    io::ErrorKind::ConnectionReset,
+                    "connection reset while reading PING reply",
+                ),
+            });
+        }
         parse_ping_reply(&reply, framing)
     }
 
@@ -106,11 +130,23 @@ impl ClamdClient {
     /// Returns an error if connecting fails, the operation times out, the command is disabled on
     /// the daemon, or the reply is malformed.
     pub async fn version(&self) -> Result<String, ClamAvError> {
-        let mut stream = self.connect().await?;
+        let overall = self.overall_deadline();
+        let mut stream = self.connect(overall).await?;
         let framing = self.config.framing;
-        self.write_all(&mut stream, framing.version_command()).await?;
-        self.flush(&mut stream).await?;
-        let reply = self.read_reply(&mut stream, framing).await?;
+        let io_deadline = self.io_deadline(overall);
+        self.write_all(&mut stream, framing.version_command(), io_deadline)
+            .await?;
+        self.flush(&mut stream, io_deadline).await?;
+        let (reply, peer_reset) = self.read_reply_until_eof(&mut stream, io_deadline).await?;
+        if peer_reset {
+            return Err(ClamAvError::Io {
+                operation: "read",
+                source: io::Error::new(
+                    io::ErrorKind::ConnectionReset,
+                    "connection reset while reading VERSION reply",
+                ),
+            });
+        }
         parse_version_reply(&reply, framing)
     }
 
@@ -136,7 +172,9 @@ impl ClamdClient {
     /// Streams a local file from disk to `clamd` using `INSTREAM` without loading the whole file
     /// into memory.
     ///
-    /// File contents are never logged or included in errors.
+    /// Follows symlinks to regular files; on Unix opens with `O_NONBLOCK` and validates descriptor
+    /// metadata (`fstat`) so FIFOs, directories, sockets, and device nodes are rejected without
+    /// blocking. File contents are never logged or included in errors.
     ///
     /// # Errors
     ///
@@ -144,31 +182,43 @@ impl ClamdClient {
     /// or cannot be read; [`ClamAvError::StreamLimitExceeded`] if it exceeds
     /// [`ClientConfig::stream_max_length`]; or a transport/timeout/protocol error.
     pub async fn scan_file(&self, path: impl AsRef<Path>) -> Result<ScanResult, ClamAvError> {
-        let file = File::open(path.as_ref())
-            .await
-            .map_err(|source| ClamAvError::FileUnreadable { source })?;
-        let metadata = file
-            .metadata()
-            .await
-            .map_err(|source| ClamAvError::FileUnreadable { source })?;
-        if !metadata.is_file() {
-            return Err(ClamAvError::FileUnreadable {
-                source: io::Error::new(io::ErrorKind::InvalidInput, "scan target is not a regular file"),
-            });
-        }
-        if metadata.len() > self.config.stream_max_length {
-            return Err(ClamAvError::StreamLimitExceeded {
-                limit: self.config.stream_max_length,
-            });
-        }
+        self.scan_file_with_options(path.as_ref(), false).await
+    }
+
+    /// Streams a local file from disk to `clamd`, refusing to follow a symlink at the final path
+    /// component (`O_NOFOLLOW` on Unix).
+    ///
+    /// Intended for framework-managed temporary upload paths where symlinks are unexpected.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`scan_file`](Self::scan_file) does, and also returns
+    /// [`ClamAvError::FileUnreadable`] if `path` is a symlink.
+    pub async fn scan_file_nofollow(&self, path: impl AsRef<Path>) -> Result<ScanResult, ClamAvError> {
+        self.scan_file_with_options(path.as_ref(), true).await
+    }
+
+    async fn scan_file_with_options(&self, path: &Path, no_follow: bool) -> Result<ScanResult, ClamAvError> {
+        let path_owned = path.to_path_buf();
+        let max_len = self.config.stream_max_length;
+        let std_file = tokio::task::spawn_blocking(move || {
+            open_regular_file_nonblocking(&path_owned, no_follow, max_len)
+        })
+        .await
+        .map_err(|_| ClamAvError::FileUnreadable {
+            source: io::Error::other("file open task cancelled"),
+        })??;
+
+        let file = File::from_std(std_file);
         self.scan_reader_inner(file, true).await
     }
 
     /// Streams bytes from any [`AsyncRead`] source to `clamd` using `INSTREAM`.
     ///
     /// Allocates a single reusable buffer of [`ClientConfig::chunk_size`] bytes and stops
-    /// immediately if the stream exceeds [`ClientConfig::stream_max_length`]. File contents are
-    /// never logged.
+    /// immediately if the stream exceeds [`ClientConfig::stream_max_length`]. One overall deadline
+    /// covers connect, source reads, chunk writes, flush, and reading the complete reply through
+    /// EOF. File contents are never logged.
     ///
     /// # Errors
     ///
@@ -183,16 +233,25 @@ impl ClamdClient {
         mut reader: R,
         source_is_file: bool,
     ) -> Result<ScanResult, ClamAvError> {
-        let mut stream = self.connect().await?;
+        let overall = self.overall_deadline();
+        let mut stream = self.connect(overall).await?;
+        let io_deadline = self.io_deadline(overall);
         let framing = self.config.framing;
         let max_len = self.config.stream_max_length;
         let mut buf = vec![0u8; self.config.chunk_size];
         let mut total_sent: u64 = 0;
 
-        self.write_all(&mut stream, framing.instream_command()).await?;
+        self.write_all(&mut stream, framing.instream_command(), io_deadline)
+            .await?;
 
         loop {
-            let read_res = reader.read(&mut buf).await;
+            let read_res = timeout_at(io_deadline, reader.read(&mut buf))
+                .await
+                .map_err(|_| ClamAvError::Timeout {
+                    operation: "source_read",
+                    timeout: self.config.read_timeout,
+                })?;
+
             let n = match read_res {
                 Ok(n) => n,
                 Err(source) if source_is_file => {
@@ -210,7 +269,10 @@ impl ClamdClient {
                 break;
             }
 
-            let next_total = total_sent.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+            let n_u64 = u64::try_from(n).map_err(|_| ClamAvError::StreamLimitExceeded { limit: max_len })?;
+            let next_total = total_sent
+                .checked_add(n_u64)
+                .ok_or(ClamAvError::StreamLimitExceeded { limit: max_len })?;
             if next_total > max_len {
                 return Err(ClamAvError::StreamLimitExceeded { limit: max_len });
             }
@@ -219,38 +281,52 @@ impl ClamdClient {
                 message: "chunk size exceeds u32::MAX".to_owned(),
             })?;
 
-            if let Err(err) = self.write_chunk(&mut stream, chunk_len, &buf[..n]).await {
-                if is_peer_closed(&err)
-                    && let Ok(reply) = self.read_reply(&mut stream, framing).await
-                    && let Ok(parsed) = parse_scan_reply(&reply, framing)
-                {
-                    tracing::debug!(
-                        bytes_sent = total_sent,
-                        is_error = parsed.is_error(),
-                        "clamd closed stream early with reply"
-                    );
-                    return Ok(parsed);
-                }
-                return Err(err);
+            if let Some(early) = self
+                .check_early_daemon_reply(&mut stream, io_deadline, total_sent)
+                .await
+            {
+                return early;
+            }
+
+            if let Err(err) = self
+                .write_chunk(&mut stream, chunk_len, &buf[..n], io_deadline)
+                .await
+            {
+                return self
+                    .handle_early_write_failure(&mut stream, io_deadline, err, total_sent)
+                    .await;
             }
 
             total_sent = next_total;
         }
 
-        // Terminate INSTREAM with a zero-length 4-byte chunk.
-        if let Err(err) = self.write_all(&mut stream, &0u32.to_be_bytes()).await {
-            if is_peer_closed(&err)
-                && let Ok(reply) = self.read_reply(&mut stream, framing).await
-                && let Ok(parsed) = parse_scan_reply(&reply, framing)
-            {
-                return Ok(parsed);
-            }
-            return Err(err);
+        // Before writing the zero-length terminator, check if the daemon already replied or closed
+        // prematurely; a compliant daemon never sends `OK` before receiving the terminator.
+        if let Some(early) = self
+            .check_early_daemon_reply(&mut stream, io_deadline, total_sent)
+            .await
+        {
+            return early;
         }
-        self.flush(&mut stream).await?;
 
-        let reply = self.read_reply(&mut stream, framing).await?;
-        let result = parse_scan_reply(&reply, framing)?;
+        // Terminate INSTREAM with a zero-length 4-byte chunk.
+        if let Err(err) = self
+            .write_all(&mut stream, &0u32.to_be_bytes(), io_deadline)
+            .await
+        {
+            return self
+                .handle_early_write_failure(&mut stream, io_deadline, err, total_sent)
+                .await;
+        }
+        self.flush(&mut stream, io_deadline).await?;
+
+        let (reply, peer_reset) = self.read_reply_until_eof(&mut stream, io_deadline).await?;
+        let result = parse_scan_reply_stream(&reply, framing)?;
+        if peer_reset && result.is_ok() {
+            return Err(ClamAvError::Protocol {
+                message: "daemon reset connection after returning OK".to_owned(),
+            });
+        }
         tracing::debug!(
             bytes_sent = total_sent,
             is_ok = result.is_ok(),
@@ -261,15 +337,100 @@ impl ClamdClient {
         Ok(result)
     }
 
-    async fn connect(&self) -> Result<DaemonStream, ClamAvError> {
+    /// Checks whether the daemon has already sent bytes or closed the connection before the
+    /// client finished streaming. Preserves early `FOUND` / `ERROR` replies and rejects early `OK`.
+    async fn check_early_daemon_reply(
+        &self,
+        stream: &mut DaemonStream,
+        deadline: Instant,
+        bytes_sent: u64,
+    ) -> Option<Result<ScanResult, ClamAvError>> {
+        let mut first = [0u8; 256];
+        match stream.try_read(&mut first) {
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => None,
+            Ok(0) => Some(Err(ClamAvError::Protocol {
+                message: "daemon closed connection before stream completed".to_owned(),
+            })),
+            Ok(n) => {
+                let mut reply = first[..n].to_vec();
+                if let Ok((rest, _)) = self.read_rest_until_eof(stream, deadline, reply.len()).await {
+                    reply.extend_from_slice(&rest);
+                }
+                Some(self.classify_early_reply(&reply, bytes_sent, None))
+            }
+            Err(source) => Some(Err(ClamAvError::Io {
+                operation: "read",
+                source,
+            })),
+        }
+    }
+
+    /// Handles a peer-closed error while streaming payload chunks or the zero terminator.
+    ///
+    /// Preserves an early `FOUND` or daemon `ERROR` reply (such as `INSTREAM size limit exceeded`),
+    /// but NEVER accepts `ScanResult::Ok` after an incomplete stream.
+    async fn handle_early_write_failure(
+        &self,
+        stream: &mut DaemonStream,
+        deadline: Instant,
+        write_err: ClamAvError,
+        bytes_sent: u64,
+    ) -> Result<ScanResult, ClamAvError> {
+        if !is_peer_closed(&write_err) {
+            return Err(write_err);
+        }
+        if let Ok((reply, _)) = self.read_reply_until_eof(stream, deadline).await {
+            return self.classify_early_reply(&reply, bytes_sent, Some(write_err));
+        }
+        Err(write_err)
+    }
+
+    fn classify_early_reply(
+        &self,
+        reply: &[u8],
+        bytes_sent: u64,
+        fallback_err: Option<ClamAvError>,
+    ) -> Result<ScanResult, ClamAvError> {
+        match parse_scan_reply_stream(reply, self.config.framing) {
+            Ok(ScanResult::Ok { .. }) => Err(ClamAvError::Protocol {
+                message: "daemon returned OK before stream completed".to_owned(),
+            }),
+            Ok(parsed @ (ScanResult::Found { .. } | ScanResult::Error { .. })) => {
+                tracing::debug!(
+                    bytes_sent,
+                    is_found = parsed.is_found(),
+                    is_error = parsed.is_error(),
+                    "clamd closed stream early with non-clean reply"
+                );
+                Ok(parsed)
+            }
+            Err(proto_err) => Err(fallback_err.unwrap_or(proto_err)),
+        }
+    }
+
+    fn overall_deadline(&self) -> Instant {
+        let total = self
+            .config
+            .connect_timeout
+            .saturating_add(self.config.read_timeout);
+        Instant::now() + total
+    }
+
+    fn io_deadline(&self, overall: Instant) -> Instant {
+        let read_bound = Instant::now() + self.config.read_timeout;
+        overall.min(read_bound)
+    }
+
+    async fn connect(&self, overall: Instant) -> Result<DaemonStream, ClamAvError> {
         let endpoint = self.config.resolve_endpoint()?;
         let endpoint_label = endpoint.to_string();
         let connect_timeout = self.config.connect_timeout;
+        let deadline = overall.min(Instant::now() + connect_timeout);
 
         match endpoint {
             Endpoint::Tcp { host, port } => {
                 let fut = TcpStream::connect((host.as_str(), port));
-                let stream = timeout(connect_timeout, fut)
+                let stream = timeout_at(deadline, fut)
                     .await
                     .map_err(|_| ClamAvError::Timeout {
                         operation: "connect",
@@ -285,7 +446,7 @@ impl ClamdClient {
                 #[cfg(unix)]
                 {
                     let fut = UnixStream::connect(&path);
-                    let stream = timeout(connect_timeout, fut)
+                    let stream = timeout_at(deadline, fut)
                         .await
                         .map_err(|_| ClamAvError::Timeout {
                             operation: "connect",
@@ -299,7 +460,7 @@ impl ClamdClient {
                 }
                 #[cfg(not(unix))]
                 {
-                    let _ = (path, endpoint_label, connect_timeout);
+                    let _ = (path, endpoint_label, connect_timeout, deadline);
                     Err(ClamAvError::InvalidConfig {
                         message: "Unix domain sockets are not supported on this platform".to_owned(),
                     })
@@ -313,8 +474,8 @@ impl ClamdClient {
         stream: &mut DaemonStream,
         chunk_len: u32,
         chunk: &[u8],
+        deadline: Instant,
     ) -> Result<(), ClamAvError> {
-        let deadline = Instant::now() + self.config.read_timeout;
         let len_bytes = chunk_len.to_be_bytes();
         timeout_at(deadline, stream.write_all(&len_bytes))
             .await
@@ -341,8 +502,13 @@ impl ClamdClient {
         Ok(())
     }
 
-    async fn write_all(&self, stream: &mut DaemonStream, data: &[u8]) -> Result<(), ClamAvError> {
-        timeout(self.config.read_timeout, stream.write_all(data))
+    async fn write_all(
+        &self,
+        stream: &mut DaemonStream,
+        data: &[u8],
+        deadline: Instant,
+    ) -> Result<(), ClamAvError> {
+        timeout_at(deadline, stream.write_all(data))
             .await
             .map_err(|_| ClamAvError::Timeout {
                 operation: "write",
@@ -354,8 +520,8 @@ impl ClamdClient {
             })
     }
 
-    async fn flush(&self, stream: &mut DaemonStream) -> Result<(), ClamAvError> {
-        timeout(self.config.read_timeout, stream.flush())
+    async fn flush(&self, stream: &mut DaemonStream, deadline: Instant) -> Result<(), ClamAvError> {
+        timeout_at(deadline, stream.flush())
             .await
             .map_err(|_| ClamAvError::Timeout {
                 operation: "write",
@@ -367,43 +533,113 @@ impl ClamdClient {
             })
     }
 
-    /// Reads one framed reply from `stream` up to [`MAX_REPLY_BYTES`] within a single deadline.
-    async fn read_reply(&self, stream: &mut DaemonStream, framing: Framing) -> Result<Vec<u8>, ClamAvError> {
-        let terminator = framing.terminator();
-        let deadline = Instant::now() + self.config.read_timeout;
+    /// Reads the daemon's entire reply through EOF under `deadline` and [`MAX_REPLY_BYTES`].
+    ///
+    /// Returns `(bytes, peer_reset)`. If the peer sent TCP RST after delivering reply bytes (as
+    /// `clamd` can when rejecting an oversized `INSTREAM`), `peer_reset` is `true` so callers can
+    /// preserve `FOUND`/`ERROR` replies while refusing to treat a reset connection as `OK`.
+    async fn read_reply_until_eof(
+        &self,
+        stream: &mut DaemonStream,
+        deadline: Instant,
+    ) -> Result<(Vec<u8>, bool), ClamAvError> {
+        let (reply, peer_reset) = self.read_rest_until_eof(stream, deadline, 0).await?;
+        if reply.is_empty() {
+            return Err(ClamAvError::Protocol {
+                message: "unexpected EOF before reply".to_owned(),
+            });
+        }
+        Ok((reply, peer_reset))
+    }
+
+    async fn read_rest_until_eof(
+        &self,
+        stream: &mut DaemonStream,
+        deadline: Instant,
+        already_read: usize,
+    ) -> Result<(Vec<u8>, bool), ClamAvError> {
         let mut reply = Vec::with_capacity(64);
-        let mut byte = [0u8; 1];
+        let mut chunk = [0u8; 256];
+        let mut peer_reset = false;
 
         loop {
-            let n = timeout_at(deadline, stream.read(&mut byte))
-                .await
-                .map_err(|_| ClamAvError::Timeout {
-                    operation: "read",
-                    timeout: self.config.read_timeout,
-                })?
-                .map_err(|source| ClamAvError::Io {
-                    operation: "read",
-                    source,
-                })?;
+            let read_res =
+                timeout_at(deadline, stream.read(&mut chunk))
+                    .await
+                    .map_err(|_| ClamAvError::Timeout {
+                        operation: "read",
+                        timeout: self.config.read_timeout,
+                    })?;
+
+            let n = match read_res {
+                Ok(n) => n,
+                Err(source)
+                    if source.kind() == io::ErrorKind::ConnectionReset
+                        && already_read.saturating_add(reply.len()) > 0 =>
+                {
+                    peer_reset = true;
+                    break;
+                }
+                Err(source) => {
+                    return Err(ClamAvError::Io {
+                        operation: "read",
+                        source,
+                    });
+                }
+            };
 
             if n == 0 {
-                return Err(ClamAvError::Protocol {
-                    message: "unexpected EOF before reply terminator".to_owned(),
-                });
+                break;
             }
 
-            reply.push(byte[0]);
-            if byte[0] == terminator {
-                return Ok(reply);
-            }
-
-            if reply.len() >= MAX_REPLY_BYTES {
+            if already_read.saturating_add(reply.len()).saturating_add(n) > MAX_REPLY_BYTES {
                 return Err(ClamAvError::Protocol {
                     message: format!("daemon reply exceeded {MAX_REPLY_BYTES} bytes"),
                 });
             }
+
+            reply.extend_from_slice(&chunk[..n]);
         }
+
+        Ok((reply, peer_reset))
     }
+}
+
+fn open_regular_file_nonblocking(
+    path: &PathBuf,
+    no_follow: bool,
+    max_len: u64,
+) -> Result<std::fs::File, ClamAvError> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut flags = libc::O_NONBLOCK;
+        if no_follow {
+            flags |= libc::O_NOFOLLOW;
+        }
+        opts.custom_flags(flags);
+    }
+    #[cfg(not(unix))]
+    let _ = no_follow;
+
+    let file = opts
+        .open(path)
+        .map_err(|source| ClamAvError::FileUnreadable { source })?;
+    let metadata = file
+        .metadata()
+        .map_err(|source| ClamAvError::FileUnreadable { source })?;
+    if !metadata.is_file() {
+        return Err(ClamAvError::FileUnreadable {
+            source: io::Error::new(io::ErrorKind::InvalidInput, "scan target is not a regular file"),
+        });
+    }
+    if metadata.len() > max_len {
+        return Err(ClamAvError::StreamLimitExceeded { limit: max_len });
+    }
+    Ok(file)
 }
 
 fn is_peer_closed(err: &ClamAvError) -> bool {

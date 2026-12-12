@@ -52,17 +52,17 @@ async fn upload(Valid(form): Valid<UploadForm>) -> String {
 
 ## Deliberate differences from PHP
 
-### 1. Finite connect timeout (`config.socket_connect_timeout`)
+### 1. Connect timeout default (`config.socket_connect_timeout`)
 
-- **PHP:** `socket_connect_timeout` defaults to `null` (no explicit connect limit).
-- **Rust:** `socket_connect_timeout` defaults to **5 seconds** so an unreachable or firewalled daemon cannot hold request workers open indefinitely.
-- **What to do instead:** Increase `CLAMAV_SOCKET_CONNECT_TIMEOUT` (up to 3600 seconds) if your daemon sits across a slower network link.
+Defaults to a 5-second connect timeout; configurable via `CLAMAV_SOCKET_CONNECT_TIMEOUT`. Increase `CLAMAV_SOCKET_CONNECT_TIMEOUT` (up to 3600 seconds) if your daemon sits across a slower network link.
 
-### 2. Only `UploadedFile` values in validation (`rule.input_sources`)
+### 2. Uploaded files in validation (`rule.input_sources`)
 
-- **PHP:** `ClamAv::getFilePath()` accepts an `UploadedFile`, a `$_FILES`-style array with `tmp_name`, or a plain string filesystem path.
-- **Rust:** The `ClamAv` validation rule accepts only `InputValue::File(UploadedFile)` or an array of `UploadedFile` values. Plain string fields fail validation without touching the filesystem.
-- **What to do instead:** For HTTP uploads, declare the field as `UploadedFile` or `Vec<UploadedFile>`. To scan a trusted server-side file path in a job or command, call `ClamAvClient::scan_file(path)` directly.
+The `ClamAv` rule accepts only `UploadedFile` values (or a list of them); to scan a file on disk, call `ClamAvClient::scan_file`.
+
+### 3. Configuration and rule registration (`provider.publish_assets`, `provider.string_rule_registration`)
+
+Configuration and validation messages come from `CLAMAV_*` environment variables and `ClamAvConfig` rather than published PHP config and language files. Attach `ClamAv::new()` directly to `#[validate(...)]` fields instead of registering a global string rule name.
 
 ## Migration traps
 

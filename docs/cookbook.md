@@ -54,7 +54,7 @@ pub async fn store_attachments(Valid(form): Valid<UploadAttachments>) -> String 
 }
 ```
 
-**How it works and pitfalls:** The rule scans each `UploadedFile` sequentially and stops on the first detection or error. An empty array passes `ClamAv` on its own, so combine it with `required` or `min_items(1)` if at least one file must be uploaded.
+**How it works and pitfalls:** The rule scans every `UploadedFile` in the array sequentially so a fatal error on a later file is not masked by an earlier rejection. An empty array passes `ClamAv` on its own, so combine it with `required` or `min_items(1)` if at least one file must be uploaded.
 
 ## Recipe 3: Scan files and check daemon health outside HTTP validation
 

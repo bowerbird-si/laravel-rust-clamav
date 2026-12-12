@@ -17,15 +17,16 @@ use tokio::net::TcpListener;
 use tokio::net::UnixListener;
 use tokio::sync::oneshot;
 
-/// Returns the 68-byte standard EICAR antivirus test string, assembled at runtime.
+/// Returns the 68-byte standard EICAR antivirus test string, assembled at runtime from two
+/// separate slices so source files and test binaries do not carry a contiguous signature literal.
 #[must_use]
 pub fn eicar_test_string() -> Vec<u8> {
-    concat!(
-        "X5O!P%@AP[4\\PZX54(P^)7CC)7}$",
-        "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
-    )
-    .as_bytes()
-    .to_vec()
+    let prefix = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$";
+    let suffix = b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
+    let mut out = Vec::with_capacity(prefix.len() + suffix.len());
+    out.extend_from_slice(prefix);
+    out.extend_from_slice(suffix);
+    out
 }
 
 /// Behaviour of the mock `clamd` server when handling `INSTREAM`.
@@ -44,6 +45,20 @@ pub enum MockBehavior {
     Delay(Duration),
     /// Send raw bytes verbatim as the reply (for malformed reply tests).
     RawReply(Vec<u8>),
+    /// Send multiple raw chunks with a short pause between them before closing (for trailing
+    /// record tests).
+    SplitRawReply(Vec<Vec<u8>>),
+    /// Reply immediately after reading the `INSTREAM` command header and close the socket without
+    /// reading chunks (for early-close / incomplete-upload tests).
+    EarlyReplyAndClose(Vec<u8>),
+    /// Read `chunks_before_close` chunks, then send the given raw reply and close immediately
+    /// before reading the zero terminator.
+    EarlyReplyAfterChunks {
+        /// Number of non-zero chunks to read before sending `reply` and closing.
+        chunks_before_close: usize,
+        /// Raw bytes to send before closing.
+        reply: Vec<u8>,
+    },
     /// Close the connection immediately after reading the command without sending a reply.
     DropConnection,
 }
@@ -236,6 +251,12 @@ where
         return Ok(());
     }
 
+    if let MockBehavior::EarlyReplyAndClose(reply) = behavior {
+        let _ = stream.write_all(reply).await;
+        let _ = stream.flush().await;
+        return Ok(());
+    }
+
     let limit = match behavior {
         MockBehavior::Scan { stream_max_length } => *stream_max_length,
         _ => 25 * 1024 * 1024,
@@ -243,6 +264,7 @@ where
 
     let eicar = eicar_test_string();
     let mut total: u64 = 0;
+    let mut chunks_seen: usize = 0;
     let mut window = Vec::new();
     let mut found_eicar = false;
 
@@ -258,7 +280,8 @@ where
 
         let next_total = total.saturating_add(u64::from(chunk_len));
         if next_total > limit {
-            let mut reply = b"stream: INSTREAM size limit exceeded. ERROR".to_vec();
+            // Matches real `clamd` targetless quota error.
+            let mut reply = b"INSTREAM size limit exceeded. ERROR".to_vec();
             reply.push(terminator);
             let _ = stream.write_all(&reply).await;
             let _ = stream.flush().await;
@@ -284,6 +307,18 @@ where
             }
         }
         total = next_total;
+        chunks_seen += 1;
+
+        if let MockBehavior::EarlyReplyAfterChunks {
+            chunks_before_close,
+            reply,
+        } = behavior
+            && chunks_seen >= *chunks_before_close
+        {
+            let _ = stream.write_all(reply).await;
+            let _ = stream.flush().await;
+            return Ok(());
+        }
     }
 
     match behavior {
@@ -310,7 +345,18 @@ where
         MockBehavior::RawReply(bytes) => {
             stream.write_all(bytes).await?;
         }
-        MockBehavior::DropConnection => {}
+        MockBehavior::SplitRawReply(parts) => {
+            for (idx, part) in parts.iter().enumerate() {
+                if idx > 0 {
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+                stream.write_all(part).await?;
+                stream.flush().await?;
+            }
+        }
+        MockBehavior::DropConnection
+        | MockBehavior::EarlyReplyAndClose(_)
+        | MockBehavior::EarlyReplyAfterChunks { .. } => {}
     }
 
     Ok(())

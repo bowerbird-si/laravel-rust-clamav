@@ -40,7 +40,8 @@ pub use config::{
 };
 pub use error::ClamAvError;
 pub use protocol::{
-    Framing, MAX_REPLY_BYTES, ScanResult, parse_ping_reply, parse_scan_reply, parse_version_reply,
+    Framing, MAX_REPLY_BYTES, ScanResult, parse_ping_reply, parse_scan_reply, parse_scan_reply_stream,
+    parse_version_reply,
 };
 
 /// The version of this crate.

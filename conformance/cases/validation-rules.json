@@ -82,6 +82,15 @@
       "input": { "type": "files", "contents": [] }
     },
     {
+      "id": "rule-multi-file-infected-then-unreadable",
+      "kind": "validate",
+      "preferred_socket": "tcp_socket",
+      "unix_target": "missing",
+      "tcp_target": "scan",
+      "client_exceptions": false,
+      "input": { "type": "files", "contents": ["eicar", "missing"] }
+    },
+    {
       "id": "rule-skip-validation-bool-true",
       "kind": "validate",
       "preferred_socket": "tcp_socket",

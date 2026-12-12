@@ -6,12 +6,19 @@ use laravel_rust_clamav_core::{ClamAvError, ScanResult};
 
 use crate::ClamAvClient;
 
+/// Fixed public HTTP 500 message returned when `client_exceptions = true` triggers on a scan error.
+const PUBLIC_SCAN_ERROR_MESSAGE: &str = "ClamAV virus scan failed.";
+/// Fixed public HTTP 500 message returned when an uploaded temporary file cannot be read.
+const PUBLIC_UNREADABLE_FILE_MESSAGE: &str = "Uploaded file could not be read for virus scanning.";
+/// Fixed public HTTP 500 message returned when rule options contradict each other.
+const PUBLIC_MISCONFIGURED_MESSAGE: &str = "ClamAV validation is misconfigured.";
+
 /// Validation rule that scans uploaded files with ClamAV (`clamd`).
 ///
 /// PHP equivalent: the `clamav` rule (`Sunspikes\ClamavValidator\Rules\ClamAv`).
 ///
 /// Accepts a single [`UploadedFile`] or an array of [`UploadedFile`] values (`Vec<UploadedFile>`).
-/// Non-file values (including string paths) fail validation without opening any path on disk.
+/// Non-file values fail validation without opening any path on disk.
 ///
 /// ```
 /// use laravel::http::UploadedFile;
@@ -91,76 +98,90 @@ impl ClamAv {
     ) -> Result<(), RuleError> {
         match client.scan_uploaded_file(file).await {
             Ok(ScanResult::Ok { .. }) => Ok(()),
-            Ok(ScanResult::Found { signature, .. }) => {
+            Ok(ScanResult::Found { .. }) => {
+                // Log only static categories and field name; never reflect raw daemon text or
+                // upload bytes into logs or HTTP responses.
                 tracing::warn!(
                     field = field.name,
-                    signature = %signature,
+                    verdict = "found",
                     "clamav: upload rejected because a signature matched"
                 );
                 Err(field.reject(message))
             }
-            Ok(ScanResult::Error {
-                target,
-                message: reason,
-            }) => {
+            Ok(ScanResult::Error { .. }) => {
                 if client_exceptions {
+                    tracing::error!(
+                        field = field.name,
+                        category = "daemon_error",
+                        "clamav: daemon scan error raised application error"
+                    );
                     return Err(RuleError::from(laravel::abort_with(
                         500,
-                        format!("ClamAV scanner failed to scan file \"{target}\" with error \"{reason}\""),
+                        PUBLIC_SCAN_ERROR_MESSAGE,
                     )));
                 }
                 if pass_on_error {
                     tracing::warn!(
                         field = field.name,
-                        reason = %reason,
+                        category = "daemon_error",
                         "clamav: daemon scan error ignored because pass_on_error is enabled"
                     );
                     return Ok(());
                 }
                 tracing::warn!(
                     field = field.name,
-                    reason = %reason,
+                    category = "daemon_error",
                     "clamav: upload rejected after daemon scan error"
                 );
                 Err(field.reject(message))
             }
-            Err(ClamAvError::FileUnreadable { source }) => {
+            Err(error @ ClamAvError::FileUnreadable { .. }) => {
                 // PHP's ClamAv::validateFileWithClamAv always throws forNonReadableFile even when
                 // client_exceptions is false.
                 tracing::error!(
                     field = field.name,
-                    error = %source,
+                    category = error.category(),
                     "clamav: uploaded temporary file is not readable"
                 );
                 Err(RuleError::from(laravel::abort_with(
                     500,
-                    format!("The uploaded file is not readable: {source}"),
+                    PUBLIC_UNREADABLE_FILE_MESSAGE,
                 )))
             }
             Err(error) => {
+                let category = error.category();
                 if client_exceptions {
+                    tracing::error!(
+                        field = field.name,
+                        category,
+                        "clamav: client error raised application error"
+                    );
                     return Err(RuleError::from(laravel::abort_with(
                         500,
-                        format!("ClamAV scanner client failed with error \"{error}\""),
+                        PUBLIC_SCAN_ERROR_MESSAGE,
                     )));
                 }
                 if pass_on_error {
                     tracing::warn!(
                         field = field.name,
-                        error = %error,
+                        category,
                         "clamav: client error ignored because pass_on_error is enabled"
                     );
                     return Ok(());
                 }
                 tracing::warn!(
                     field = field.name,
-                    error = %error,
+                    category,
                     "clamav: upload rejected after client error"
                 );
                 Err(field.reject(message))
             }
             Ok(_) => {
-                // Handle any future non-exhaustive ScanResult variants fail-closed.
+                tracing::warn!(
+                    field = field.name,
+                    category = "unknown_result",
+                    "clamav: upload rejected after unrecognized scan result"
+                );
                 Err(field.reject(message))
             }
         }
@@ -186,9 +207,14 @@ impl ValidationRule for ClamAv {
         let client_exceptions = self.client_exceptions.unwrap_or(cfg.client_exceptions);
         let pass_on_error = self.pass_on_error.unwrap_or(cfg.pass_on_error);
         if client_exceptions && pass_on_error {
+            tracing::error!(
+                field = field.name,
+                category = "invalid_config",
+                "clamav: contradictory client_exceptions and pass_on_error settings"
+            );
             return Err(RuleError::from(laravel::abort_with(
                 500,
-                "`clamav.client_exceptions` and `clamav.pass_on_error` cannot both be true",
+                PUBLIC_MISCONFIGURED_MESSAGE,
             )));
         }
 
@@ -204,12 +230,31 @@ impl ValidationRule for ClamAv {
                     .await
             }
             InputValue::Array(items) => {
+                // Scan every item in the batch (matching PHP's non-short-circuiting loop) so a
+                // fatal error on a later file is never masked by an earlier rejection.
+                let mut rejection: Option<RuleError> = None;
                 for item in items {
                     let Some(file) = item.as_file() else {
-                        return Err(field.reject(message));
+                        if rejection.is_none() {
+                            rejection = Some(field.reject(message));
+                        }
+                        continue;
                     };
-                    self.validate_file(&client, file, field, message, client_exceptions, pass_on_error)
-                        .await?;
+                    match self
+                        .validate_file(&client, file, field, message, client_exceptions, pass_on_error)
+                        .await
+                    {
+                        Ok(()) => {}
+                        Err(err @ RuleError::Failed(_)) => return Err(err),
+                        Err(err @ RuleError::Invalid(_)) => {
+                            if rejection.is_none() {
+                                rejection = Some(err);
+                            }
+                        }
+                    }
+                }
+                if let Some(err) = rejection {
+                    return Err(err);
                 }
                 Ok(())
             }

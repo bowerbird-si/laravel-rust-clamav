@@ -165,6 +165,26 @@
             "errors": []
         },
         {
+            "id": "rule-multi-file-infected-then-unreadable",
+            "kind": "validate",
+            "preferred_socket": "tcp_socket",
+            "unix_target": "missing",
+            "tcp_target": "scan",
+            "client_exceptions": false,
+            "skip_validation": false,
+            "input": {
+                "type": "files",
+                "contents": [
+                    "eicar",
+                    "missing"
+                ]
+            },
+            "outcome": "exception",
+            "exception_class": "Sunspikes\\ClamavValidator\\ClamavValidatorException",
+            "exception_prefix": "forNonReadableFile",
+            "exception_message_normalized": "The file \"<MISSING_FILE>\" is not readable"
+        },
+        {
             "id": "rule-skip-validation-bool-true",
             "kind": "validate",
             "preferred_socket": "tcp_socket",

@@ -211,7 +211,7 @@ try {
         $inputSpec = $case['input'];
         $value = match ($inputSpec['type']) {
             'file' => $sampleFiles[$inputSpec['content']],
-            'files' => array_map(fn(string $c) => $sampleFiles[$c], $inputSpec['contents']),
+            'files' => array_map(fn(string $c) => $c === 'missing' ? $missingFile : $sampleFiles[$c], $inputSpec['contents']),
             'missing_path' => $missingFile,
             'uploaded_file' => new UploadedFile(
                 $sampleFiles[$inputSpec['content']],

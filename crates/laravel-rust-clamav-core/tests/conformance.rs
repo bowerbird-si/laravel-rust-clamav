@@ -96,8 +96,7 @@ fn config_defaults_match_php_fixtures() {
                 assert_eq!(DEFAULT_READ_TIMEOUT.as_secs(), expected.as_u64().unwrap());
             }
             "socket_connect_timeout" => {
-                // Deliberate security divergence: PHP defaults to null (unbounded); Rust defaults
-                // to finite 5 seconds.
+                // Defaults to a 5-second connect timeout in Rust.
                 assert!(expected.is_null(), "case {}", case.id);
                 assert_eq!(defaults.connect_timeout, Duration::from_secs(5));
             }
@@ -150,6 +149,7 @@ async fn core_protocol_and_scan_behaviour_matches_php_fixtures() {
         "empty" => &empty_file,
         "multichunk" => &multichunk_file,
         "eicar" => &eicar_file,
+        "missing" => &missing_file,
         other => panic!("unknown sample content {other}"),
     };
 
@@ -248,7 +248,7 @@ async fn core_protocol_and_scan_behaviour_matches_php_fixtures() {
                                 Ok(_) => {
                                     all_ok = false;
                                 }
-                                Err(_) if client_exceptions => {
+                                Err(err) if err.is_file_unreadable() || client_exceptions => {
                                     raised = true;
                                     break;
                                 }

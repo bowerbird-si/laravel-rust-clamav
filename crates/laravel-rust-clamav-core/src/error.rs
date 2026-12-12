@@ -92,4 +92,19 @@ impl ClamAvError {
     pub const fn is_file_unreadable(&self) -> bool {
         matches!(self, Self::FileUnreadable { .. })
     }
+
+    /// Returns a static, non-sensitive category identifier suitable for structured logging.
+    #[must_use]
+    pub const fn category(&self) -> &'static str {
+        match self {
+            Self::InvalidConfig { .. } => "invalid_config",
+            Self::Connect { .. } => "connect",
+            Self::Io { .. } => "io",
+            Self::Timeout { .. } => "timeout",
+            Self::StreamLimitExceeded { .. } => "stream_limit_exceeded",
+            Self::Protocol { .. } => "protocol",
+            Self::DaemonError { .. } => "daemon_error",
+            Self::FileUnreadable { .. } => "file_unreadable",
+        }
+    }
 }

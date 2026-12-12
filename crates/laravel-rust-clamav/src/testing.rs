@@ -91,22 +91,22 @@ impl FakeOutcome {
 
 #[derive(Debug, Clone)]
 pub(crate) struct FakeState {
+    pub(crate) generation: u64,
     default_outcome: FakeOutcome,
     sequence: VecDeque<FakeOutcome>,
     pub(crate) scanned: Vec<ScannedFile>,
 }
 
-impl Default for FakeState {
-    fn default() -> Self {
+impl FakeState {
+    pub(crate) fn with_generation(generation: u64) -> Self {
         Self {
+            generation,
             default_outcome: FakeOutcome::Clean,
             sequence: VecDeque::new(),
             scanned: Vec::new(),
         }
     }
-}
 
-impl FakeState {
     pub(crate) fn next_scan_outcome(&mut self, read_timeout: Duration) -> Result<ScanResult, ClamAvError> {
         let outcome = self
             .sequence
@@ -139,9 +139,13 @@ impl FakeState {
 }
 
 /// Handle to the ClamAV fake installed on an application's [`ClamAvClient`].
+///
+/// Bound to the specific fake installation that created it: calling [`restore`] or installing a
+/// newer fake invalidates older handles so they cannot re-enable or mutate an unrelated fake.
 #[derive(Debug, Clone)]
 pub struct ClamAvFake {
     client: ClamAvClient,
+    generation: u64,
 }
 
 impl ClamAvFake {
@@ -188,7 +192,7 @@ impl ClamAvFake {
     /// Queues a sequence of per-scan outcomes; subsequent scans fall back to the default outcome.
     pub fn sequence(&self, outcomes: impl IntoIterator<Item = FakeOutcome>) -> &Self {
         let queue: VecDeque<FakeOutcome> = outcomes.into_iter().collect();
-        self.client.retarget_fake(|state| {
+        self.client.retarget_fake(self.generation, |state| {
             state.sequence = queue;
         });
         self
@@ -197,7 +201,7 @@ impl ClamAvFake {
     /// Returns metadata for all scans handled by this fake, in order.
     #[must_use]
     pub fn scanned(&self) -> Vec<ScannedFile> {
-        self.client.scanned()
+        self.client.scanned(self.generation)
     }
 
     /// Panics unless the fake handled exactly `count` scans.
@@ -220,7 +224,7 @@ impl ClamAvFake {
     }
 
     fn set_default(&self, outcome: FakeOutcome) -> &Self {
-        self.client.retarget_fake(|state| {
+        self.client.retarget_fake(self.generation, |state| {
             state.default_outcome = outcome;
             state.sequence.clear();
         });
@@ -247,8 +251,8 @@ pub async fn fake() -> laravel::Result<ClamAvFake> {
             "the ClamAV fake can only be installed in the testing environment (APP_ENV=testing)",
         ));
     }
-    client.set_fake(Some(FakeState::default()));
-    Ok(ClamAvFake { client })
+    let generation = client.install_fake();
+    Ok(ClamAvFake { client, generation })
 }
 
 /// Removes any installed fake so scans connect to `clamd` again.
@@ -258,6 +262,6 @@ pub async fn fake() -> laravel::Result<ClamAvFake> {
 /// Returns an error if [`ClamAvClient`] is not registered.
 pub async fn restore() -> laravel::Result<()> {
     let client = (*laravel::resolve::<ClamAvClient>().await?).clone();
-    client.set_fake(None);
+    client.clear_fake();
     Ok(())
 }
