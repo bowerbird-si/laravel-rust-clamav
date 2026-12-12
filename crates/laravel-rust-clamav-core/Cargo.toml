@@ -17,7 +17,7 @@ authors.workspace = true
 [features]
 default = []
 ## Enables the in-process mock `clamd` server for integration tests.
-test-util = ["tokio/rt", "tokio/sync"]
+test-util = ["tokio/macros", "tokio/rt", "tokio/sync"]
 
 [dependencies]
 thiserror.workspace = true
