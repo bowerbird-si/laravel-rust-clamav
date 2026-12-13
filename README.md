@@ -90,10 +90,13 @@ See the [guide](https://github.com/bowerbird-si/laravel-rust-clamav/blob/main/do
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-40 tests · 39 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
+42 tests · 39 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
+## Related packages
+
+- [`laravel-go-clamav`](https://github.com/bowerbird-si/laravel-go-clamav): the Go version of this package.
 <!-- /kit:related -->
 
 ## Contributing

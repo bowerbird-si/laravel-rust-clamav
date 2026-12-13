@@ -6,6 +6,15 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-13
+
+### Added
+
+- Deterministic tests that verify a premature `OK` is rejected when either a data chunk or the
+  `INSTREAM` terminator fails to write.
+- Adapter conformance assertions for detection, daemon errors, connection failures, timeouts and
+  malformed replies alongside the existing HTTP status checks.
+
 ## [0.1.0] - 2026-12-12
 
 Requires `laravel-rust` 0.3.

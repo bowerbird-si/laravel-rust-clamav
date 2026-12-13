@@ -1,6 +1,8 @@
 //! Conformance tests comparing `laravel-rust-clamav` against PHP-generated fixtures.
 
+use std::future::IntoFuture;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use laravel::Application;
@@ -16,6 +18,11 @@ use laravel_rust_clamav::{
 use laravel_rust_clamav_core::mock::{MockBehavior, MockClamd, eicar_test_string};
 use serde::Deserialize;
 use tempfile::tempdir;
+use tracing::field::{Field as TraceField, Visit};
+use tracing::instrument::WithSubscriber;
+use tracing::{Event, Subscriber};
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::{Layer, registry};
 
 #[derive(Debug, Deserialize)]
 struct ConfigDefaultsFixture {
@@ -48,6 +55,29 @@ struct RuleCase {
     input: Option<serde_json::Value>,
     outcome: Option<String>,
     errors: Option<Vec<String>>,
+}
+
+#[derive(Clone, Default)]
+struct ScanDiagnostics(Arc<Mutex<Vec<String>>>);
+
+impl<S: Subscriber> Layer<S> for ScanDiagnostics {
+    fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+        if event.metadata().target() == "laravel_rust_clamav::rule" {
+            event.record(&mut ScanDiagnosticFields(&mut self.0.lock().unwrap()));
+        }
+    }
+}
+
+struct ScanDiagnosticFields<'a>(&'a mut Vec<String>);
+
+impl Visit for ScanDiagnosticFields<'_> {
+    fn record_debug(&mut self, _field: &TraceField, _value: &dyn std::fmt::Debug) {}
+
+    fn record_str(&mut self, field: &TraceField, value: &str) {
+        if matches!(field.name(), "category" | "verdict") {
+            self.0.push(value.to_owned());
+        }
+    }
 }
 
 #[laravel::input]
@@ -262,13 +292,13 @@ async fn validation_rule_matches_php_fixtures() {
             })
             .create();
 
-        let response = match input_type {
+        let diagnostics = ScanDiagnostics::default();
+        let request = match input_type {
             "file" | "uploaded_file" => {
                 let bytes = payload_for(input["content"].as_str().unwrap());
                 app.post("/single")
                     .header("accept", "application/json")
                     .attach("file", Attachment::from_data(bytes, "upload.txt"))
-                    .await
             }
             "files" => {
                 let contents = input["contents"].as_array().unwrap();
@@ -276,7 +306,6 @@ async fn validation_rule_matches_php_fixtures() {
                     app.post("/multi")
                         .header("accept", "application/json")
                         .json(serde_json::json!({ "file": [] }))
-                        .await
                 } else {
                     let mut req = app.post("/multi").header("accept", "application/json");
                     for (idx, item) in contents.iter().enumerate() {
@@ -286,11 +315,37 @@ async fn validation_rule_matches_php_fixtures() {
                             Attachment::from_data(bytes, format!("upload_{idx}.txt")),
                         );
                     }
-                    req.await
+                    req
                 }
             }
             other => panic!("unexpected input type {other} in case {}", case.id),
         };
+        let response = request
+            .into_future()
+            .with_subscriber(registry().with(diagnostics.clone()))
+            .await;
+
+        let expected_diagnostics: &[&str] = match case.id.as_str() {
+            "rule-infected-eicar-tcp"
+            | "rule-infected-eicar-unix"
+            | "rule-multi-file-one-infected"
+            | "rule-skip-validation-string-0"
+            | "rule-skip-validation-string-false"
+            | "rule-uploaded-file-infected" => &["found"],
+            "rule-daemon-error-fails-closed" | "rule-daemon-error-throws-exception" => &["daemon_error"],
+            "rule-unreachable-tcp-fails-closed"
+            | "rule-unreachable-tcp-throws-exception"
+            | "rule-unix-non-socket-fails-closed" => &["connect"],
+            "rule-read-timeout-fails-closed" | "rule-read-timeout-throws-exception" => &["timeout"],
+            "rule-malformed-reply-fails-closed" => &["protocol"],
+            _ => &[],
+        };
+        assert_eq!(
+            diagnostics.0.lock().unwrap().as_slice(),
+            expected_diagnostics,
+            "case {} scan diagnostics",
+            case.id
+        );
 
         let expected = case.outcome.as_deref().unwrap();
         match expected {

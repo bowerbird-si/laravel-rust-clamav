@@ -1519,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-rust-clamav"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "laravel-rust",
  "laravel-rust-clamav-core",
@@ -1529,11 +1529,12 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "laravel-rust-clamav-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "serde",

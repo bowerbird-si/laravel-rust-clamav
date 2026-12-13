@@ -208,9 +208,8 @@ async fn scan_file_handles_regular_file_missing_file_and_directory() {
 }
 
 #[tokio::test]
-async fn early_ok_on_incomplete_stream_is_rejected_for_both_write_branches() {
-    // 1. Mid-stream chunk write failure: server replies OK and closes immediately before reading
-    // a multi-megabyte payload. Must NEVER return ScanResult::Ok.
+async fn early_ok_on_incomplete_stream_is_rejected_over_tcp() {
+    // The server replies OK and closes immediately before reading the multi-megabyte payload.
     let early_ok_mock = MockClamd::start_tcp(MockBehavior::EarlyReplyAndClose(b"stream: OK\0".to_vec()))
         .await
         .unwrap();
@@ -230,7 +229,7 @@ async fn early_ok_on_incomplete_stream_is_rejected_for_both_write_branches() {
         "early OK on incomplete upload must fail, got {err:?}"
     );
 
-    // 2. Early FOUND on mid-stream close is preserved (not masked as generic I/O error).
+    // A signature match sent before the peer closes still reports an infected file.
     let early_found_mock = MockClamd::start_tcp(MockBehavior::EarlyReplyAndClose(
         b"stream: Eicar-Signature FOUND\0".to_vec(),
     ))
@@ -249,9 +248,8 @@ async fn early_ok_on_incomplete_stream_is_rejected_for_both_write_branches() {
     assert!(res.is_found());
     assert_eq!(res.signature(), Some("Eicar-Signature"));
 
-    // 3. Final zero-length chunk write failure: server reads 1 chunk, replies OK, and closes
-    // before the client writes the zero-length terminator (and sleeps briefly between chunk and
-    // zero write using a slow-eof reader so the FIN/RST arrives before the zero-chunk write).
+    // The server replies OK after one chunk. Delay source EOF so the reply can arrive
+    // before the client attempts to write the terminator.
     let after_one_chunk_mock = MockClamd::start_tcp(MockBehavior::EarlyReplyAfterChunks {
         chunks_before_close: 1,
         reply: b"stream: OK\0".to_vec(),

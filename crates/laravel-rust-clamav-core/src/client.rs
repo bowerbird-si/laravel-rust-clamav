@@ -22,8 +22,12 @@ enum DaemonStream {
     Unix(UnixStream),
 }
 
-impl DaemonStream {
+trait InstreamTransport: AsyncRead + AsyncWrite + Unpin {
     /// Non-blocking check for whether the daemon has already sent bytes or closed the socket.
+    fn try_read(&self, buf: &mut [u8]) -> io::Result<usize>;
+}
+
+impl InstreamTransport for DaemonStream {
     fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Tcp(stream) => stream.try_read(buf),
@@ -230,18 +234,29 @@ impl ClamdClient {
 
     async fn scan_reader_inner<R: AsyncRead + Unpin>(
         &self,
-        mut reader: R,
+        reader: R,
         source_is_file: bool,
     ) -> Result<ScanResult, ClamAvError> {
         let overall = self.overall_deadline();
         let mut stream = self.connect(overall).await?;
         let io_deadline = self.io_deadline(overall);
+        self.scan_instream(&mut stream, reader, source_is_file, io_deadline)
+            .await
+    }
+
+    async fn scan_instream<R: AsyncRead + Unpin>(
+        &self,
+        stream: &mut impl InstreamTransport,
+        mut reader: R,
+        source_is_file: bool,
+        io_deadline: Instant,
+    ) -> Result<ScanResult, ClamAvError> {
         let framing = self.config.framing;
         let max_len = self.config.stream_max_length;
         let mut buf = vec![0u8; self.config.chunk_size];
         let mut total_sent: u64 = 0;
 
-        self.write_all(&mut stream, framing.instream_command(), io_deadline)
+        self.write_all(stream, framing.instream_command(), io_deadline)
             .await?;
 
         loop {
@@ -282,18 +297,15 @@ impl ClamdClient {
             })?;
 
             if let Some(early) = self
-                .check_early_daemon_reply(&mut stream, io_deadline, total_sent)
+                .check_early_daemon_reply(stream, io_deadline, total_sent)
                 .await
             {
                 return early;
             }
 
-            if let Err(err) = self
-                .write_chunk(&mut stream, chunk_len, &buf[..n], io_deadline)
-                .await
-            {
+            if let Err(err) = self.write_chunk(stream, chunk_len, &buf[..n], io_deadline).await {
                 return self
-                    .handle_early_write_failure(&mut stream, io_deadline, err, total_sent)
+                    .handle_early_write_failure(stream, io_deadline, err, total_sent)
                     .await;
             }
 
@@ -303,27 +315,21 @@ impl ClamdClient {
         // Before writing the zero-length terminator, check if the daemon already replied or closed
         // prematurely; a compliant daemon never sends `OK` before receiving the terminator.
         if let Some(early) = self
-            .check_early_daemon_reply(&mut stream, io_deadline, total_sent)
+            .check_early_daemon_reply(stream, io_deadline, total_sent)
             .await
         {
             return early;
         }
 
         // Terminate INSTREAM with a zero-length 4-byte chunk.
-        if let Err(err) = self
-            .write_all(&mut stream, &0u32.to_be_bytes(), io_deadline)
-            .await
-        {
+        if let Err(err) = self.write_all(stream, &0u32.to_be_bytes(), io_deadline).await {
             return self
-                .handle_early_write_failure(&mut stream, io_deadline, err, total_sent)
+                .handle_early_write_failure(stream, io_deadline, err, total_sent)
                 .await;
         }
-        self.flush(&mut stream, io_deadline).await?;
+        self.flush(stream, io_deadline).await?;
 
-        let (reply, peer_reset) = match self
-            .read_reply_until_eof_with_partial(&mut stream, io_deadline)
-            .await
-        {
+        let (reply, peer_reset) = match self.read_reply_until_eof_with_partial(stream, io_deadline).await {
             Ok(pair) => pair,
             Err((err, partial)) => {
                 // If the daemon already delivered a complete `FOUND` record before timing out or
@@ -355,7 +361,7 @@ impl ClamdClient {
     /// client finished streaming. Preserves early `FOUND` / `ERROR` replies and rejects early `OK`.
     async fn check_early_daemon_reply(
         &self,
-        stream: &mut DaemonStream,
+        stream: &mut impl InstreamTransport,
         deadline: Instant,
         bytes_sent: u64,
     ) -> Option<Result<ScanResult, ClamAvError>> {
@@ -385,7 +391,7 @@ impl ClamdClient {
     /// but NEVER accepts `ScanResult::Ok` after an incomplete stream.
     async fn handle_early_write_failure(
         &self,
-        stream: &mut DaemonStream,
+        stream: &mut (impl AsyncRead + Unpin),
         deadline: Instant,
         write_err: ClamAvError,
         bytes_sent: u64,
@@ -485,7 +491,7 @@ impl ClamdClient {
 
     async fn write_chunk(
         &self,
-        stream: &mut DaemonStream,
+        stream: &mut (impl AsyncWrite + Unpin),
         chunk_len: u32,
         chunk: &[u8],
         deadline: Instant,
@@ -518,7 +524,7 @@ impl ClamdClient {
 
     async fn write_all(
         &self,
-        stream: &mut DaemonStream,
+        stream: &mut (impl AsyncWrite + Unpin),
         data: &[u8],
         deadline: Instant,
     ) -> Result<(), ClamAvError> {
@@ -534,7 +540,11 @@ impl ClamdClient {
             })
     }
 
-    async fn flush(&self, stream: &mut DaemonStream, deadline: Instant) -> Result<(), ClamAvError> {
+    async fn flush(
+        &self,
+        stream: &mut (impl AsyncWrite + Unpin),
+        deadline: Instant,
+    ) -> Result<(), ClamAvError> {
         timeout_at(deadline, stream.flush())
             .await
             .map_err(|_| ClamAvError::Timeout {
@@ -554,7 +564,7 @@ impl ClamdClient {
     /// preserve `FOUND`/`ERROR` replies while refusing to treat a reset connection as `OK`.
     async fn read_reply_until_eof(
         &self,
-        stream: &mut DaemonStream,
+        stream: &mut (impl AsyncRead + Unpin),
         deadline: Instant,
     ) -> Result<(Vec<u8>, bool), ClamAvError> {
         self.read_reply_until_eof_with_partial(stream, deadline)
@@ -564,7 +574,7 @@ impl ClamdClient {
 
     async fn read_reply_until_eof_with_partial(
         &self,
-        stream: &mut DaemonStream,
+        stream: &mut (impl AsyncRead + Unpin),
         deadline: Instant,
     ) -> Result<(Vec<u8>, bool), (ClamAvError, Vec<u8>)> {
         let (reply, peer_reset) = self.read_rest_until_eof_with_partial(stream, deadline, 0).await?;
@@ -581,7 +591,7 @@ impl ClamdClient {
 
     async fn read_rest_until_eof(
         &self,
-        stream: &mut DaemonStream,
+        stream: &mut (impl AsyncRead + Unpin),
         deadline: Instant,
         already_read: usize,
     ) -> Result<(Vec<u8>, bool), ClamAvError> {
@@ -592,7 +602,7 @@ impl ClamdClient {
 
     async fn read_rest_until_eof_with_partial(
         &self,
-        stream: &mut DaemonStream,
+        stream: &mut (impl AsyncRead + Unpin),
         deadline: Instant,
         already_read: usize,
     ) -> Result<(Vec<u8>, bool), (ClamAvError, Vec<u8>)> {
@@ -700,4 +710,96 @@ fn is_peer_closed(err: &ClamAvError) -> bool {
                 io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
             )
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Framing;
+
+    struct EarlyOkTransport {
+        fail_on: &'static [u8],
+        written: Vec<u8>,
+        reply: Option<&'static [u8]>,
+    }
+
+    impl InstreamTransport for EarlyOkTransport {
+        fn try_read(&self, _buf: &mut [u8]) -> io::Result<usize> {
+            // The reply becomes readable during the failing write, after the pre-write probe.
+            assert!(self.reply.is_none());
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
+
+    impl AsyncWrite for EarlyOkTransport {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            data: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            assert!(self.reply.is_none());
+            if data == self.fail_on {
+                self.reply = Some(b"stream: OK\0");
+                return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+            }
+            self.written.extend_from_slice(data);
+            Poll::Ready(Ok(data.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncRead for EarlyOkTransport {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let Some(reply) = self.reply.as_mut() else {
+                panic!("read before the injected write failure");
+            };
+            Pin::new(reply).poll_read(cx, buf)
+        }
+    }
+
+    async fn assert_premature_ok_is_rejected(fail_on: &'static [u8], expected_written: &[u8]) {
+        let config = ClientConfig::tcp("tcp://127.0.0.1:3310").framing(Framing::Null);
+        let client = ClamdClient::new(config).unwrap_or_else(|error| panic!("test config: {error}"));
+        let mut transport = EarlyOkTransport {
+            fail_on,
+            written: Vec::new(),
+            reply: None,
+        };
+
+        let result = client
+            .scan_instream(&mut transport, &b"data"[..], false, client.overall_deadline())
+            .await;
+
+        assert_eq!(transport.written, expected_written);
+        assert_eq!(
+            transport.reply,
+            Some(&b""[..]),
+            "the write-failure handler must read the reply"
+        );
+        assert!(
+            matches!(&result, Err(ClamAvError::Protocol { message }) if message == "daemon returned OK before stream completed"),
+            "premature OK must be rejected, got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn premature_ok_during_chunk_write_failure_is_rejected() {
+        assert_premature_ok_is_rejected(b"data", b"zINSTREAM\0\0\0\0\x04").await;
+    }
+
+    #[tokio::test]
+    async fn premature_ok_during_terminator_write_failure_is_rejected() {
+        assert_premature_ok_is_rejected(b"\0\0\0\0", b"zINSTREAM\0\0\0\0\x04data").await;
+    }
 }
