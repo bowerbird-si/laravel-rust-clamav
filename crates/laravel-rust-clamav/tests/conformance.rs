@@ -63,7 +63,11 @@ struct ScanDiagnostics(Arc<Mutex<Vec<String>>>);
 impl<S: Subscriber> Layer<S> for ScanDiagnostics {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         if event.metadata().target() == "laravel_rust_clamav::rule" {
-            event.record(&mut ScanDiagnosticFields(&mut self.0.lock().unwrap()));
+            let mut diagnostics = self
+                .0
+                .lock()
+                .unwrap_or_else(|error| panic!("scan diagnostics mutex poisoned: {error}"));
+            event.record(&mut ScanDiagnosticFields(&mut diagnostics));
         }
     }
 }
