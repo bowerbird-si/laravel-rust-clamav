@@ -1,7 +1,7 @@
 //! The `clamav` validation rule. PHP: `Sunspikes\ClamavValidator\Rules\ClamAv`.
 
 use laravel::http::UploadedFile;
-use laravel::validation::{Field, InputValue, Rule, RuleError, ValidationRule};
+use laravel::validation::{Field, Rule, RuleError, ValidationRule};
 use laravel_rust_clamav_core::{ClamAvError, ScanResult};
 
 use crate::ClamAvClient;
@@ -224,41 +224,39 @@ impl ValidationRule for ClamAv {
             return Ok(());
         };
 
-        match value {
-            InputValue::File(file) => {
-                self.validate_file(&client, file, field, message, client_exceptions, pass_on_error)
+        if let Some(file) = value.as_file() {
+            self.validate_file(&client, file, field, message, client_exceptions, pass_on_error)
+                .await
+        } else if let Some(items) = value.as_array() {
+            // Scan every item in the batch (matching PHP's non-short-circuiting loop) so a
+            // fatal error on a later file is never masked by an earlier rejection.
+            let mut rejection: Option<RuleError> = None;
+            for item in items {
+                let Some(file) = item.as_file() else {
+                    if rejection.is_none() {
+                        rejection = Some(field.reject(message));
+                    }
+                    continue;
+                };
+                match self
+                    .validate_file(&client, file, field, message, client_exceptions, pass_on_error)
                     .await
-            }
-            InputValue::Array(items) => {
-                // Scan every item in the batch (matching PHP's non-short-circuiting loop) so a
-                // fatal error on a later file is never masked by an earlier rejection.
-                let mut rejection: Option<RuleError> = None;
-                for item in items {
-                    let Some(file) = item.as_file() else {
+                {
+                    Ok(()) => {}
+                    Err(err @ RuleError::Failed(_)) => return Err(err),
+                    Err(err @ RuleError::Invalid(_)) => {
                         if rejection.is_none() {
-                            rejection = Some(field.reject(message));
-                        }
-                        continue;
-                    };
-                    match self
-                        .validate_file(&client, file, field, message, client_exceptions, pass_on_error)
-                        .await
-                    {
-                        Ok(()) => {}
-                        Err(err @ RuleError::Failed(_)) => return Err(err),
-                        Err(err @ RuleError::Invalid(_)) => {
-                            if rejection.is_none() {
-                                rejection = Some(err);
-                            }
+                            rejection = Some(err);
                         }
                     }
                 }
-                if let Some(err) = rejection {
-                    return Err(err);
-                }
-                Ok(())
             }
-            _ => Err(field.reject(message)),
+            if let Some(err) = rejection {
+                return Err(err);
+            }
+            Ok(())
+        } else {
+            Err(field.reject(message))
         }
     }
 }
