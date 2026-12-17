@@ -5,7 +5,7 @@ Install `laravel-rust-clamav`, register `ClamAvServiceProvider`, and validate yo
 ## Prerequisites
 
 - Rust 1.99 or newer (edition 2024)
-- A Laravel for Rust 0.3 application
+- A Laravel for Rust 0.4 application
 - A reachable `clamd` daemon listening on a Unix domain socket (default `/var/run/clamav/clamd.ctl`) or TCP socket (default `tcp://127.0.0.1:3310`)
 
 ## Install
