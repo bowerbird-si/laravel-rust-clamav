@@ -1,6 +1,6 @@
 tagline = "Rust port of sunspikes/clamav-validator: ClamAV virus scan validation for uploads in Laravel for Rust."
 lead = "Streams uploaded files to a ClamAV daemon (clamd) over Unix or TCP sockets using chunked INSTREAM transfers, fails closed by default on outages or malformed replies, and ships a framework-free clamd client crate plus a testing fake. Verified against 39 PHP-generated fixtures."
-install = "cargo add laravel-rust-clamav@0.1"
+install = "cargo add laravel-rust-clamav@0.3"
 
 [[feature]]
 title = "Native clamd wire protocol"
